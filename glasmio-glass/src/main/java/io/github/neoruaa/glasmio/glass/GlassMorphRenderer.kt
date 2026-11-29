@@ -204,6 +204,7 @@ class GlassMorphRenderer(
     private var recordedAnchorBackdrop: Backdrop? = null
     private var recordedBackdropProgress = 1f
     private val backdropBlendPaint by lazy(LazyThreadSafetyMode.NONE) { ComposePaint() }
+    private var recordedBackdropRevision: Int? = null
     private val sourceColorEffect = if (appearance.usesBackdrop) {
         RenderEffect.createColorFilterEffect(
             ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.5f) }),
@@ -460,15 +461,17 @@ class GlassMorphRenderer(
                 }
             }
         }
-        val settledSource = (backdrop as? SettledBackdrop)?.takeIf { it.isSettled }
-        // Observe cross-window redraws only at rest. Re-recording the raw source also lets
-        // custom draw callbacks subscribe to their own state without polling.
-        settledSource?.revision
+        val refreshableSource = (backdrop as? SettledBackdrop)?.takeIf { it.canRefresh }
+        val revision = refreshableSource?.revision
         val viewportChanged = recordedViewport != viewport
         val anchorSample = anchorBackdrop?.takeIf { progress < 1f }
         val backdropProgress = if (anchorSample == null) 1f else progress
         val backdropChanged = recordedAnchorBackdrop !== anchorSample || recordedBackdropProgress != backdropProgress
-        if (appearance.usesBackdrop && (viewportChanged || backdropChanged || settledSource != null)) {
+        // A drag may redraw the menu with the same backdrop. Only recapture live menu
+        // sources when the viewport moves or the presenting window publishes new pixels.
+        val sourceChanged = revision != null &&
+            (refreshableSource?.refreshWhileMoving != true || revision != recordedBackdropRevision)
+        if (appearance.usesBackdrop && (viewportChanged || backdropChanged || sourceChanged)) {
             val bufferSize = IntSize(
                 ceil(viewport.width * renderScale).toInt(),
                 ceil(viewport.height * renderScale).toInt(),
@@ -540,6 +543,7 @@ class GlassMorphRenderer(
             recordedViewport = viewport
             recordedAnchorBackdrop = anchorSample
             recordedBackdropProgress = backdropProgress
+            recordedBackdropRevision = revision
         }
         val clearFraction = if (sourceFilterProgress == null) {
             if (materialPreset == NavigationGlassMaterial.Clear) 1f else 0f

@@ -566,7 +566,12 @@ fun GlasmioPageBody(
     Box(modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize()
-                .conditionalLayerBackdrop(pageBackdrop, captureEnabled, maxCaptureHeight, reuseContent = backdrop == null)
+                .conditionalLayerBackdrop(
+                    pageBackdrop,
+                    captureEnabled,
+                    reuseContent = true,
+                    maxCaptureHeight = maxCaptureHeight,
+                )
                 .trackBackdropPosition(pageBackdrop),
         ) {
             Box(

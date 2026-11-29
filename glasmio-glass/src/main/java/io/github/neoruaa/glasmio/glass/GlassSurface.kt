@@ -760,6 +760,7 @@ internal fun Modifier.navigationGlassBackgroundResolved(
     shadowMaterial: NavigationGlassMaterial? = material,
     glassFractionProvider: (() -> Float)? = null,
     overlayColorProvider: (() -> Color)? = null,
+    backdropSamplingScale: Float? = null,
 ): Modifier {
     val nativeRecipe = if (isRuntimeShaderSupported() && navigationMaterial && innerShadows != null && surfaceOverlay == null &&
         sampleBackdrop && appearance.usesBackdrop) {
@@ -774,6 +775,7 @@ internal fun Modifier.navigationGlassBackgroundResolved(
     val allowContactSamplingScale = !refractionHeight.value.isFinite() && !refractionAmount.value.isFinite()
     val samplingScale: (Size, Density) -> Float = { size, density ->
         val outline = shape()
+        backdropSamplingScale ?: run {
         val eligible = when {
             outline is LiquidContactShape || outline is ToolbarActionShape || outline is NavigationGlassUnionShape -> allowContactSamplingScale
             outline is Capsule || outline is RoundedRectangularShape || outline is CornerBasedShape || outline === RectangleShape -> true
@@ -781,6 +783,7 @@ internal fun Modifier.navigationGlassBackgroundResolved(
         }
         val minDimension = (outline as? NavigationGlassUnionShape)?.minimumDimension ?: size.minDimension
         if (eligible) navigationGlassCaptureScale(minDimension / density.density) else 1f
+        }
     }
     val sampledPressRenderer = if (isRuntimeShaderSupported() && Build.VERSION.SDK_INT < 36 && sampledPressHighlight != null) PressHighlightRenderer() else null
     // Only the shared bottom base opts in: it has no child content before its press overlay.
@@ -1026,6 +1029,9 @@ fun GlassSurface(
     material: NavigationGlassMaterial? = null,
     frostRadius: Dp? = null,
     preserveBackdropColors: Boolean = false,
+    observeChildPress: Boolean = false,
+    pressInteraction: InteractiveHighlight? = null,
+    backdropSamplingScale: Float? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalGlassColors.current
@@ -1048,7 +1054,7 @@ fun GlassSurface(
     val navigationFlexSize = remember(nativeNavigationFlex) {
         if (nativeNavigationFlex) mutableStateOf(Size.Zero) else null
     }
-    val interactiveHighlight = remember(animationScope, navigationFlexSize, density) {
+    val interactiveHighlight = pressInteraction ?: remember(animationScope, navigationFlexSize, density) {
         InteractiveHighlight(animationScope = animationScope).apply {
             pressAnimationSpec = navigationFlexSize?.let { measuredSize ->
                 { pressed ->
@@ -1241,6 +1247,7 @@ fun GlassSurface(
             inheritedLuminance,
             adaptive,
             materialDarkFraction,
+            backdropSamplingScale,
         ) {
             Modifier.navigationGlassBackgroundResolved(
                 backdrop = surfaceBackdrop,
@@ -1269,6 +1276,7 @@ fun GlassSurface(
                 materialTint = navigationSurfaceColor.takeIf { emphasis == GlassEmphasis.Regular },
                 blurRadius = frostRadius ?: Dp.Unspecified,
                 preserveBackdropColors = preserveBackdropColors,
+                backdropSamplingScale = backdropSamplingScale,
                 prominentTint = containerColor.copy(alpha = 1f).takeIf { emphasis == GlassEmphasis.Prominent },
                 luminanceState = luminance.takeIf { adaptive && inheritedLuminance == null },
                 sampledPressHighlight = { size ->
@@ -1341,7 +1349,8 @@ fun GlassSurface(
                 .then(
                     if (sharesToolbarSurface || sharesContactSurface) Modifier
                     else if (pressHighlight != null) externalHighlightModifier
-                    else if (onClick != null && enabled) interactiveHighlight.modifier else Modifier,
+                    else if ((onClick != null || observeChildPress || pressInteraction != null) && enabled)
+                        interactiveHighlight.modifier else Modifier,
                 )
                 .then(
                     if (onClick != null) {
@@ -1367,9 +1376,8 @@ fun GlassSurface(
                             onClick = clickAction,
                         )
                         click.then(if (enabled) interactiveHighlight.gestureModifier else Modifier)
-                    } else {
-                        Modifier
-                    },
+                    } else if (observeChildPress && enabled) interactiveHighlight.gestureModifier
+                    else Modifier,
                 )
                 .then(if (toolbarMember != null && !sharesToolbarSurface) {
                     Modifier.drawWithContent { toolbarMember.drawForeground(this) }

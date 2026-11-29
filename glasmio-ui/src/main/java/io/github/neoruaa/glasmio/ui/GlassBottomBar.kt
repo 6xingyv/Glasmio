@@ -297,9 +297,10 @@ fun <T> GlasmioNavigationBar(
     onItemBoundsChanged: ((T, Rect) -> Unit)? = null,
     compactItem: GlasmioTabItem<T>? = null,
     onItemIconBoundsChanged: ((T, Rect) -> Unit)? = null,
+    keepCompactAccent: Boolean = false,
 ) = GlasmioNavigationBar(
     items, selectedKey, onSelected, onReselect = null, onExpand, compactProgress, compactSize,
-    modifier, backdrop, onItemBoundsChanged, compactItem, onItemIconBoundsChanged,
+    modifier, backdrop, onItemBoundsChanged, compactItem, onItemIconBoundsChanged, keepCompactAccent,
 )
 
 /** [onReselect] handles taps and accessibility clicks on the already selected item. */
@@ -317,6 +318,7 @@ fun <T> GlasmioNavigationBar(
     onItemBoundsChanged: ((T, Rect) -> Unit)? = null,
     compactItem: GlasmioTabItem<T>? = null,
     onItemIconBoundsChanged: ((T, Rect) -> Unit)? = null,
+    keepCompactAccent: Boolean = false,
 ) {
     require(items.isNotEmpty())
     val compactState = remember(compactProgress) {
@@ -350,12 +352,6 @@ fun <T> GlasmioNavigationBar(
     val tabsBackdrop = rememberLayerBackdrop()
     val ownBarBackdrop = rememberLayerBackdrop()
     val bottomContact = LocalBottomControlContact.current
-    val sourceBackdrop = if (bottomContact == null) rememberCombinedBackdrop(backdrop, ownBarBackdrop)
-    else rememberCombinedBackdrop(
-        backdrop,
-        bottomContact.materialBackdrop,
-    )
-    // Background and selected-content portals retain separate, unfiltered source planes.
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val viewConfiguration = LocalViewConfiguration.current
     val navigationViewConfiguration = remember(viewConfiguration) {
@@ -628,18 +624,20 @@ fun <T> GlasmioNavigationBar(
             selectionPressProgressState,
             colors.accent,
             colors.content,
+            keepCompactAccent,
         ) {
             derivedStateOf {
+                val compact = compactState.value
                 val compactTint = androidx.compose.ui.graphics.lerp(
                     colors.accent,
                     colors.content,
-                    compactState.value,
+                    if (keepCompactAccent) 0f else compact,
                 )
                 ColorFilter.tint(
                     androidx.compose.ui.graphics.lerp(
                         compactTint,
                         colors.content,
-                        selectionPressProgressState.value,
+                        selectionPressProgressState.value * (if (keepCompactAccent) 1f - compact else 1f),
                     ),
                 )
             }
@@ -716,6 +714,11 @@ fun <T> GlasmioNavigationBar(
             },
         )
         val sharesContactSurface = contactMember?.sharesSurface == true
+        // Sample the material currently drawn behind the tab, including when contact is inactive.
+        val sourceBackdrop = rememberCombinedBackdrop(
+            backdrop,
+            if (sharesContactSurface && bottomContact != null) bottomContact.materialBackdrop else ownBarBackdrop,
+        )
         val morphLuminanceModifier = remember(
             backdrop, materialContext.luminanceState, morphing, sharesContactSurface, navigationVisualBounds,
             navigationSurfaceSize,
