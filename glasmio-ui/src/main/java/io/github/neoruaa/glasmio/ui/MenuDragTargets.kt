@@ -42,10 +42,12 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.kyant.capsule.ContinuousRoundedRectangle
-import com.kyant.shapes.Capsule
+import com.kyant.shapes.RoundedRectangle
+import com.kyant.shapes.RoundedRectangularShape
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.GlasmioMenuDragSelection
 import kotlinx.coroutines.CoroutineScope
@@ -308,7 +310,7 @@ internal fun rememberMenuDragSelectionLayer(logicalOrigin: () -> Offset?): MenuD
             Modifier.drawWithCache {
                 val outline = outlineGeometry.value?.let { (size, radius) ->
                     if (size.isEmpty()) null
-                    else ContinuousRoundedRectangle(radius.coerceIn(0f, size.minDimension / 2f))
+                    else RoundedRectangle(radius.coerceIn(0f, size.minDimension / 2f).toDp())
                         .createOutline(size, layoutDirection, this)
                 }
                 onDrawBehind {
@@ -396,9 +398,10 @@ internal fun Modifier.menuDragTarget(
         val latestClick = rememberUpdatedState(onClick)
         val latestDelay = rememberUpdatedState(LocalMenuItemAutoNavigationDelayMillis.current)
         val density = LocalDensity.current
-        val target = remember(targets, surface, shape, density) {
+        val layoutDirection = LocalLayoutDirection.current
+        val target = remember(targets, surface, shape, density, layoutDirection) {
             MenuDragRow(surface, { latestClick.value() }, { latestDelay.value }) { size ->
-                shape.selectionRadius(size, density)
+                shape.selectionRadius(size, layoutDirection, density)
             }
         }
         DisposableEffect(targets, target) {
@@ -420,8 +423,9 @@ internal fun Modifier.menuDragTarget(
     }
 }
 
-private fun Shape.selectionRadius(size: Size, density: Density): Float = when (this) {
-    is Capsule -> size.minDimension / 2f
-    is CornerBasedShape -> topStart.toPx(size, density).coerceIn(0f, size.minDimension / 2f)
+private fun Shape.selectionRadius(size: Size, direction: LayoutDirection, density: Density): Float = when (this) {
+    is RoundedRectangularShape -> corners(size, direction, density).topLeft
+    is CornerBasedShape -> (if (direction == LayoutDirection.Ltr) topStart else topEnd)
+        .toPx(size, density).coerceIn(0f, size.minDimension / 2f)
     else -> 0f
 }

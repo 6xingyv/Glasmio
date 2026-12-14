@@ -9,6 +9,7 @@ import io.github.neoruaa.glasmio.glass.render.rememberGlassMaterialContext
 import io.github.neoruaa.glasmio.icons.*
 
 import android.os.Build
+import android.os.Trace
 import android.view.SurfaceControl
 import android.view.View
 import android.window.SurfaceSyncGroup
@@ -96,6 +97,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Constraints
@@ -109,7 +111,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.effects.blur
 import io.github.neoruaa.glasmio.glass.render.shadow.Shadow
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 import kotlinx.coroutines.coroutineScope
@@ -122,7 +124,17 @@ import kotlin.coroutines.resume
 
 internal val LocalIosPopupMenuInteractive = staticCompositionLocalOf { true }
 
-internal class MenuBackdropHost(val view: View, val isSettled: () -> Boolean)
+private fun traceMenuPhase(phase: String, motion: LiquidMenuMorphMotion) {
+    if (!Trace.isEnabled()) return
+    Trace.beginSection("Glasmio.Menu.$phase #${System.identityHashCode(motion)}")
+    Trace.endSection()
+}
+
+internal class MenuBackdropHost(
+    val view: View,
+    val isSettled: () -> Boolean,
+    val allowRefresh: () -> Boolean,
+)
 
 internal class MenuScaleMotion(
     private val scale: () -> Float,
@@ -146,12 +158,20 @@ internal val LocalMenuSurfaceReveal = compositionLocalOf<MenuSurfaceReveal?> { n
 private const val MenuDragReadyProgress = 0.5f
 
 @Composable
-internal fun rememberMenuBackdropHost(isSettled: () -> Boolean): MenuBackdropHost {
+internal fun rememberMenuBackdropHost(
+    allowRefresh: () -> Boolean = { true },
+    isSettled: () -> Boolean,
+): MenuBackdropHost {
     val parent = LocalMenuBackdropHost.current
     val view = parent?.view ?: LocalView.current
     val latestSettled by rememberUpdatedState(isSettled)
+    val latestAllowRefresh by rememberUpdatedState(allowRefresh)
     return remember(view, parent) {
-        MenuBackdropHost(view) { latestSettled() && parent?.isSettled?.invoke() != false }
+        MenuBackdropHost(
+            view,
+            isSettled = { latestSettled() && parent?.isSettled?.invoke() != false },
+            allowRefresh = { latestAllowRefresh() && parent?.allowRefresh?.invoke() != false },
+        )
     }
 }
 
@@ -177,6 +197,13 @@ private val PopupMenuShadowOutsets = LayerOutsets(
     PopupMenuShadowMargin, PopupMenuShadowMargin, PopupMenuShadowMargin, PopupMenuShadowMargin,
 )
 internal val PopupMenuWidth = 238.dp
+private val PopupMenuMaxWidth = 320.dp
+private val PopupMenuMaxHeight = 480.dp
+
+internal fun Density.menuBodySize(width: Dp, height: Dp, viewport: IntSize): DpSize = DpSize(
+    minOf(width, PopupMenuMaxWidth, viewport.width.toDp()).coerceAtLeast(1.toDp()),
+    minOf(height, PopupMenuMaxHeight, viewport.height.toDp()).coerceAtLeast(1.toDp()),
+)
 
 /** The stable shell is larger than the resting menu so the spring overshoot (up to 1.12x)
  *  fits inside the shell's constraints and actually renders. */
@@ -367,7 +394,7 @@ fun GlasmioContextMenu(
     val menuHeight = heightOverride ?: with(LocalDensity.current) { paddedMenuHeight(44.dp.roundToPx() * itemCount) }
     val radius = reveal?.cornerRadius ?: 34.dp
     var menuScreenOrigin by remember { mutableStateOf<Offset?>(null) }
-    val menuShape = remember(radius) { ContinuousRoundedRectangle(radius) }
+    val menuShape = remember(radius) { RoundedRectangle(radius) }
     val transitionScale = 0.2f + 0.8f * animationProgress
     val startOrigin = initialTransformOrigin ?: TransformOrigin(1f, if (opensAbove) 1f else 0f)
     val originProgress = transformOriginProgress.coerceIn(0f, 1f)
@@ -396,7 +423,9 @@ fun GlasmioContextMenu(
                 interactiveHighlight.pressProgress == 0f && interactiveHighlight.offset == Offset.Zero &&
                 panel?.isSettled != false
         }
-        rememberSettledBackdrop(backdrop, host.view, host.isSettled, refreshWhileMoving = true)
+        rememberSettledBackdrop(
+            backdrop, host.view, host.isSettled, refreshWhileMoving = true, allowRefresh = host.allowRefresh,
+        )
     } else backdrop
     val samplingBackdrop = if (appearance.usesBackdrop) {
         rememberStationaryBackdrop(popupBackdrop, samplingCoordinatesProvider)
@@ -672,6 +701,7 @@ fun GlasmioMenu(
 
     LaunchedEffect(expanded) {
         if (expanded) {
+            traceMenuPhase("Open", liquidMotion)
             transitionStarted = true
             if (!popupAlive) {
                 surfaceReady = false
@@ -741,7 +771,9 @@ fun GlasmioMenu(
                     launch { menuAlpha.animateTo(1f, tween(120)) }
                 }
             }
+            traceMenuPhase("OpenSettled", liquidMotion)
         } else {
+            if (transitionStarted) traceMenuPhase("Close", liquidMotion)
             sourceAnchor.releaseOpeningPress()
             if (popupAlive && (morphSourceBounds[0] == null || sourceAnchor.isLiveSourceHidden)) coroutineScope {
                 if (morphSourceBounds[0] != null && liquidMotion.initialized) launch {
@@ -775,6 +807,7 @@ fun GlasmioMenu(
             previewComposed = false
             if (transitionStarted) {
                 transitionStarted = false
+                traceMenuPhase("Closed", liquidMotion)
                 onClosed?.invoke()
             }
         }
@@ -863,8 +896,9 @@ fun GlasmioMenu(
         if (popupAlive && (anchorSize != IntSize.Zero || externalAnchorBounds != null)) {
             val viewport = menuSafeViewport(viewportBounds)
             val requestedHeight = heightOverride ?: with(density) { paddedMenuHeight(44.dp.roundToPx() * itemCount) }
-            val menuHeight = minOf(requestedHeight, with(density) { viewport.height.toDp() })
-            val resolvedMenuWidth = minOf(menuWidth, with(density) { viewport.width.toDp() })
+            val bodySize = density.menuBodySize(menuWidth, requestedHeight, viewport.size)
+            val menuHeight = bodySize.height
+            val resolvedMenuWidth = bodySize.width
             val targetMenuHeightPx = with(density) { menuHeight.roundToPx() }
             val targetMenuWidthPx = with(density) { resolvedMenuWidth.roundToPx() }
             val horizontalInsetPx = with(density) { 12.dp.roundToPx() }
@@ -945,7 +979,7 @@ fun GlasmioMenu(
                     }
                 }
             }
-            val menuBackdropHost = rememberMenuBackdropHost {
+            val menuBackdropHost = rememberMenuBackdropHost(allowRefresh = { expanded }) {
                 val scaleSettled = (menuScale as? MenuScaleMotion)?.isSettled?.invoke() != false
                 val transitionSettled = if (usesMorph) liquidMotion.isExpandedSettled
                     else !progress.isRunning && progress.value == 1f
@@ -969,9 +1003,13 @@ fun GlasmioMenu(
             ) {
                 val view = LocalView.current
                 DisposableEffect(view) {
+                    traceMenuPhase("Popup.Attach", liquidMotion)
                     if (usesMorph) view.alpha = 0f
                     popupView = view
-                    onDispose { if (popupView === view) popupView = null }
+                    onDispose {
+                        traceMenuPhase("Popup.Detach", liquidMotion)
+                        if (popupView === view) popupView = null
+                    }
                 }
                 // The overshoot margin is invisible window area; treat taps there like
                 // outside taps (dismiss) instead of letting them vanish into the window.

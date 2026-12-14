@@ -20,7 +20,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.rememberCoroutineScope
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +51,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -169,20 +168,20 @@ fun GlasmioCascadingMenu(
             items.count { it.separatorBefore } * separatorHeight.roundToPx())
     }
     val textMeasurer = rememberTextMeasurer()
-    val windowWidth = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val widthWithMargins = with(density) { (safeViewport.width.toDp() - 24.dp).coerceAtLeast(1.toDp()) }
     val menuWidth = if (headerActions.isEmpty()) {
         val longestRowWidth = items.maxOfOrNull {
             textMeasurer.measure(it.title, style = IosTypography.body, maxLines = if ('\n' in it.title) 2 else 1).size.width
         } ?: 0
         maxOf(if (headerContent != null) 250.dp else 238.dp, with(density) { longestRowWidth.toDp() } + 104.dp)
-            .coerceAtMost((windowWidth - 24.dp).coerceAtLeast(1.dp))
+            .coerceAtMost(widthWithMargins)
     } else {
         val longestActionWidth = headerActions.maxOfOrNull {
             textMeasurer.measure(it.title, style = IosTypography.subheadline, maxLines = 1).size.width
         } ?: 0
         // Include both cells' inner padding and the shared menu's outer content padding.
         val requiredWidth = (with(density) { longestActionWidth.toDp() } + 32.dp) * headerActions.size + 20.dp
-        maxOf(280.dp, requiredWidth + 4.dp).coerceAtMost((windowWidth - 24.dp).coerceAtLeast(1.dp))
+        maxOf(280.dp, requiredWidth + 4.dp).coerceAtMost(widthWithMargins)
     }
 
     LaunchedEffect(childExpanded) {
@@ -290,13 +289,17 @@ fun GlasmioCascadingMenu(
                         paddedMenuHeight(selectedRowHeight.roundToPx() + rows + separators * separatorHeight.roundToPx())
                     }
                 }
-                val targetHeight = minOf(childHeight, (bottomLimit - topLimit).coerceAtLeast(onePixel))
+                val bodySize = density.menuBodySize(
+                    with(density) { bounds.width.toDp() } + 20.dp,
+                    childHeight,
+                    safeViewport.size,
+                )
+                val targetHeight = minOf(bodySize.height, (bottomLimit - topLimit).coerceAtLeast(onePixel))
                 val sourceTop = with(density) { (source.top - origin.y).toDp() }
                 val targetTop = (sourceTop - 10.dp).coerceIn(topLimit, (bottomLimit - targetHeight).coerceAtLeast(topLimit))
                 val sourceLeft = with(density) { (source.left - origin.x).toDp() }
                 val sourceWidth = with(density) { source.width.toDp() }
-                val targetWidth = (with(density) { bounds.width.toDp() } + 20.dp)
-                    .coerceIn(onePixel, viewportWidth.coerceAtLeast(onePixel))
+                val targetWidth = bodySize.width
                 val horizontalMargin = minOf(12.dp, (viewportWidth - targetWidth).coerceAtLeast(0.dp) / 2)
                 val leftLimit = with(density) { (safeViewport.left - popupOriginInHost.x).toDp() } + horizontalMargin
                 val rightLimit = with(density) { (safeViewport.right - popupOriginInHost.x).toDp() } - horizontalMargin
@@ -505,7 +508,7 @@ private fun MenuHeaderAction(
     val colors = LocalGlassColors.current
     val scope = rememberCoroutineScope()
     val highlight = remember(scope) { InteractiveHighlight(scope) }
-    val shape = ContinuousRoundedRectangle(34.dp - 10.dp)
+    val shape = RoundedRectangle(34.dp - 10.dp)
     Column(
         modifier.height(76.dp).clip(shape)
             .menuDragTarget(enabled && LocalIosPopupMenuInteractive.current, onClick, shape) {
