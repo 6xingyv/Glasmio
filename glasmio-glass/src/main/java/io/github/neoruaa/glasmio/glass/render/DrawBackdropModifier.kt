@@ -68,6 +68,7 @@ import io.github.neoruaa.glasmio.glass.render.highlight.HighlightElement
 import io.github.neoruaa.glasmio.glass.render.internal.ShapeProvider
 import io.github.neoruaa.glasmio.glass.render.internal.withFullHardwareBacking
 import io.github.neoruaa.glasmio.glass.render.internal.recordLayer
+import io.github.neoruaa.glasmio.glass.render.internal.traceGlasmioRender
 import io.github.neoruaa.glasmio.glass.render.shadow.InnerShadow
 import io.github.neoruaa.glasmio.glass.render.shadow.InnerShadowElement
 import io.github.neoruaa.glasmio.glass.render.shadow.Shadow
@@ -469,11 +470,13 @@ private class DrawBackdropNode(
     private var luminanceSampleSourceEffect: Any? = null
     private var luminanceSampleSourceColorFilter: Any? = null
     private var luminanceSampleSourceBlendMode: Any? = null
+    private var recordingCause = "attach"
     private val onBackdropSourceChanged: () -> Unit = {
         if (isAttached) {
             // A source signature describes geometry. Its pixels may change while its bounds stay fixed.
             recordedSourceSignature = null
             backdropLayerDirty = true
+            recordingCause = "source"
             invalidateDraw()
         }
         if (isAttached && luminanceState != null) {
@@ -486,6 +489,7 @@ private class DrawBackdropNode(
         if (isAttached) {
             recordedSourceSignature = null
             backdropLayerDirty = true
+            recordingCause = "auxiliary"
             invalidateDraw()
         }
     }
@@ -704,6 +708,11 @@ private class DrawBackdropNode(
             val consumerSize = if (outputSize == null) recordingSize else IntSize(
                 maxOf(recordingSize.width, outputSize.width), maxOf(recordingSize.height, outputSize.height))
             recordedConsumerSize = consumerSize
+            traceGlasmioRender({
+                "Glasmio.Backdrop.$recordingCause in=${recordingSize.width}x${recordingSize.height}" +
+                    " out=${consumerSize.width}x${consumerSize.height} scale=${effectScope.samplingScale}" +
+                    " #${System.identityHashCode(layer)}"
+            }) {}
             val source = if (luminanceState != null) {
                 luminanceSourceLayer ?: requireGraphicsContext().createGraphicsLayer().also {
                     luminanceSourceLayer = it
@@ -722,17 +731,32 @@ private class DrawBackdropNode(
                 val previous = if (mipAtlas?.hasControlPlanes == true) {
                     val controlFullBacking = effectScope.nativeGlassHardwareRendering &&
                         android.os.Build.VERSION.SDK_INT >= 36
-                    passes.recordControlPlanes(mipAtlas,
-                        record = { target, targetSize, block ->
-                            recordLayer(this@DrawBackdropNode, target, targetSize, block)
-                        },
-                        sourceBlock = if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock,
-                        fullHardwareBacking = controlFullBacking)
+                    traceGlasmioRender({ "Glasmio.Atlas.control ${mipAtlas.size.width}x${mipAtlas.size.height}" }) {
+                        passes.recordControlPlanes(mipAtlas,
+                            record = { target, targetSize, block ->
+                                recordLayer(this@DrawBackdropNode, target, targetSize, block)
+                            },
+                            sourceBlock = if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock,
+                            fullHardwareBacking = controlFullBacking)
+                    }
                     null
                 } else if (mipAtlas != null && opticalStage != null) {
-                    passes.recordTwoRatePyramid(
+                    traceGlasmioRender({ "Glasmio.Atlas.twoRate ${mipAtlas.size.width}x${mipAtlas.size.height}" }) {
+                        passes.recordTwoRatePyramid(
+                            mipAtlas,
+                            opticalStage,
+                            inputEffects = producerEffects,
+                            sourceSupport = if (mipAtlas.canPropagateSourceBounds && producerEffects.isEmpty()) boundedSourcePixels(baseSize) else null,
+                            record = { target, targetSize, block ->
+                                recordLayer(this@DrawBackdropNode, target, targetSize, block)
+                            },
+                            sourceBlock = if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock,
+                        )
+                    }
+                    null
+                } else if (mipAtlas != null) traceGlasmioRender({ "Glasmio.Atlas.pyramid ${mipAtlas.size.width}x${mipAtlas.size.height}" }) {
+                    passes.recordPyramid(
                         mipAtlas,
-                        opticalStage,
                         inputEffects = producerEffects,
                         sourceSupport = if (mipAtlas.canPropagateSourceBounds && producerEffects.isEmpty()) boundedSourcePixels(baseSize) else null,
                         record = { target, targetSize, block ->
@@ -740,16 +764,7 @@ private class DrawBackdropNode(
                         },
                         sourceBlock = if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock,
                     )
-                    null
-                } else if (mipAtlas != null) passes.recordPyramid(
-                    mipAtlas,
-                    inputEffects = producerEffects,
-                    sourceSupport = if (mipAtlas.canPropagateSourceBounds && producerEffects.isEmpty()) boundedSourcePixels(baseSize) else null,
-                    record = { target, targetSize, block ->
-                        recordLayer(this@DrawBackdropNode, target, targetSize, block)
-                    },
-                    sourceBlock = if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock,
-                ) else {
+                } else {
                     var inputLayer: GraphicsLayer? = null
                     for (producer in passes.layers(producerEffects)) {
                         val input = inputLayer
@@ -788,6 +803,7 @@ private class DrawBackdropNode(
             drawRecordedBackdrop()
             recordedSourceSignature = sourceSignature(layoutCoordinates)
             backdropLayerDirty = false
+            recordingCause = "sample"
         } else recordedSourceSignature = null
     }
 
@@ -829,6 +845,8 @@ private class DrawBackdropNode(
         val geometryChanged = effectScope.update(this, samplingScale(size, this))
         val backdropConfigurationChanged = effectsDirty || geometryChanged || colorSpaceChanged || headroomChanged
         if (backdropConfigurationChanged) {
+            if (geometryChanged) recordingCause = "geometry"
+            else if (colorSpaceChanged || headroomChanged) recordingCause = "color"
             observeEffects()
             observeBackdropSource()
             effectsDirty = false
@@ -1214,6 +1232,7 @@ private class DrawBackdropNode(
         // to a retained atlas from the previous frame can expose rectangular artifacts.
         effectsDirty = true
         backdropLayerDirty = true
+        recordingCause = "effects"
         invalidateDraw()
     }
 
@@ -1225,10 +1244,12 @@ private class DrawBackdropNode(
         if (!isRenderEffectSupported()) return
         if (!effectScope.size.width.isFinite() || !effectScope.size.height.isFinite()) return
 
-        effectScope.apply(effects)
-        completedLayout = effectScope.nativeMaterialCompleted
-        graphicsLayer?.renderEffect = effectScope.renderEffect
-        padding = effectScope.padding
+        traceGlasmioRender({ "Glasmio.Effects.configure ${effectScope.size.width.toInt()}x${effectScope.size.height.toInt()}" }) {
+            effectScope.apply(effects)
+            completedLayout = effectScope.nativeMaterialCompleted
+            graphicsLayer?.renderEffect = effectScope.renderEffect
+            padding = effectScope.padding
+        }
     }
 
     override fun onAttach() {

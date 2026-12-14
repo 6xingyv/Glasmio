@@ -34,12 +34,13 @@ import androidx.compose.ui.unit.dp
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
+import com.kyant.shapes.UnevenRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 
 
-val GlasmioModalSheetShape = ContinuousRoundedRectangle(
+val GlasmioModalSheetShape = UnevenRoundedRectangle(
     topStart = 34.dp,
     topEnd = 34.dp,
     bottomStart = 58.dp,
@@ -62,7 +63,7 @@ fun GlasmioModalOverlay(
 fun GlasmioSheetSurface(
     modifier: Modifier = Modifier,
     backdrop: Backdrop = LocalBlurBackdrop.current,
-    shape: Shape = ContinuousRoundedRectangle(38.dp),
+    shape: Shape = RoundedRectangle(38.dp),
     interactiveHighlight: InteractiveHighlight? = null,
     applyDragScale: Boolean = true,
     interactive: Boolean = true,

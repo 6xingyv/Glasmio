@@ -9,13 +9,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
-import com.kyant.capsule.Continuity
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedCornerStyle
+import com.kyant.shapes.RoundedRectangle
 
 /**
  * Keep the exact outline but bound path masks to the corners, without an extra saveLayer.
- * Default G2 corners extend at most 1.529 radii along each edge; two radii safely contain
- * that curve. The seven disjoint rectangles preserve alpha without drawing any pixel twice.
+ * Two radii along each edge contain Shapes' continuous corner curve.
+ * The seven disjoint rectangles preserve alpha without drawing any pixel twice.
  */
 fun DrawScope.clipGlassShape(
     bounds: Rect,
@@ -25,7 +25,7 @@ fun DrawScope.clipGlassShape(
     draw: DrawScope.() -> Unit,
 ) {
     if (bounds.isEmpty) return
-    if (shape !is ContinuousRoundedRectangle || shape.continuity != Continuity.Default) {
+    if (shape !is RoundedRectangle || shape.style != RoundedCornerStyle.Continuous) {
         clipPath(outline, block = draw)
         return
     }

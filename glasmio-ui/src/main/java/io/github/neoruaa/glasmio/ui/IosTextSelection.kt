@@ -76,7 +76,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.neoruaa.glasmio.glass.render.Backdrop
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
 import io.github.neoruaa.glasmio.core.glasmioSafeDrawing
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.GlasmioTheme
@@ -208,7 +208,7 @@ fun GlasmioTextSelectionMenu(
                 }
                 .glasmioMenuAnchor(menuAnchor),
             backdrop = backdrop,
-            shape = ContinuousRoundedRectangle(34.dp),
+            shape = RoundedRectangle(34.dp),
             material = NavigationGlassMaterial.RegularMedium,
         ) {
             Row(
@@ -218,7 +218,7 @@ fun GlasmioTextSelectionMenu(
                 primaryActions.forEachIndexed { index, action ->
                     if (index > 0) Box(Modifier.width(1.dp).height(18.dp).background(colors.content.copy(alpha = 0.18f)))
                     Box(
-                        Modifier.height(44.dp).clip(ContinuousRoundedRectangle(20.dp))
+                        Modifier.height(44.dp).clip(RoundedRectangle(20.dp))
                             .clickable(enabled = expanded && action.enabled, interactionSource = null, indication = null, role = Role.Button, onClick = action.onClick)
                             .padding(start = if (index > 0) 16.dp else 0.dp, end = if (additionalItems.isNotEmpty() || index < primaryActions.lastIndex) 16.dp else 0.dp),
                         contentAlignment = Alignment.Center,
@@ -229,7 +229,7 @@ fun GlasmioTextSelectionMenu(
                 }
                 if (additionalItems.isNotEmpty()) {
                     Box(
-                        Modifier.size(36.dp).clip(ContinuousRoundedRectangle(18.dp))
+                        Modifier.size(36.dp).clip(RoundedRectangle(18.dp))
                             .background(if (colors.isDark) Color(0xFF373737) else Color(0xFFEDEDED))
                             .clickable(enabled = expanded, interactionSource = null, indication = null, role = Role.Button) {
                                 editingHost?.menuOwnsFocus = true
@@ -287,7 +287,7 @@ private fun TextSelectionQuickActions(actions: List<GlasmioCascadingMenuItem>, o
         actions.forEach { action ->
             val scope = rememberCoroutineScope()
             val highlight = remember(scope) { InteractiveHighlight(scope) }
-            val shape = ContinuousRoundedRectangle(20.dp)
+            val shape = RoundedRectangle(20.dp)
             Column(
                 Modifier.weight(1f).height(56.dp).clip(shape)
                     .background(Color.Black.copy(alpha = 0.15f * highlight.pressProgress), shape)

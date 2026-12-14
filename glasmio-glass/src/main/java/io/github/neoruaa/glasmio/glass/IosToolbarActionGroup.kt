@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.PathIterator
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.PathSegment as ComposePathSegment
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -76,10 +77,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import com.kyant.capsule.ContinuousRoundedRectangle
-import com.kyant.capsule.core.Point
-import com.kyant.capsule.path.PathSegment
-import com.kyant.capsule.path.toPath
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 import io.github.neoruaa.glasmio.glass.PressHighlightRenderer
@@ -1111,7 +1108,6 @@ class ToolbarActionGroup(
 
 internal data class ToolbarActionOutline(val bounds: Rect, val separation: Float)
 
-private val ToolbarContinuousShape = ContinuousRoundedRectangle(50)
 
 /** Original layout size and its axis-aligned visual bounds in the shared drawing space. */
 data class LiquidContactCapsule(val size: Size, val bounds: Rect)
@@ -1218,9 +1214,46 @@ data class LiquidContactShape(
     }
 }
 
+private data class CurvePoint(val x: Double, val y: Double) {
+    operator fun plus(other: CurvePoint) = CurvePoint(x + other.x, y + other.y)
+    operator fun minus(other: CurvePoint) = CurvePoint(x - other.x, y - other.y)
+    operator fun times(scale: Double) = CurvePoint(x * scale, y * scale)
+    operator fun div(scale: Double) = CurvePoint(x / scale, y / scale)
+
+    companion object {
+        val Zero = CurvePoint(0.0, 0.0)
+    }
+}
+
+private sealed interface CurveSegment {
+    val from: CurvePoint
+    val to: CurvePoint
+
+    data class Line(override val from: CurvePoint, override val to: CurvePoint) : CurveSegment
+
+    data class Cubic(val p0: CurvePoint, val p1: CurvePoint, val p2: CurvePoint, val p3: CurvePoint) : CurveSegment {
+        override val from get() = p0
+        override val to get() = p3
+    }
+
+    data class Arc(val center: CurvePoint, val radius: Double, val startAngle: Double, val sweepAngle: Double) : CurveSegment {
+        override val from get() = pointAt(startAngle)
+        override val to get() = pointAt(startAngle + sweepAngle)
+
+        private fun pointAt(angle: Double) = CurvePoint(
+            center.x + radius * cos(angle), center.y + radius * sin(angle),
+        )
+    }
+
+    data class Circle(val center: CurvePoint, val radius: Double) : CurveSegment {
+        override val from get() = CurvePoint(center.x + radius, center.y)
+        override val to get() = from
+    }
+}
+
 private data class NativeContactProfile(
     val size: Size,
-    val segments: List<PathSegment>,
+    val segments: List<CurveSegment>,
     val upper: ContinuousActionProfile,
 )
 
@@ -1230,30 +1263,30 @@ private val ContactProfileCache = ArrayDeque<NativeContactProfile>(4)
 private fun nativeContactProfile(size: Size): NativeContactProfile = synchronized(ContactProfileCache) {
     ContactProfileCache.firstOrNull { it.size == size }?.let { return@synchronized it }
     val bounds = Rect(Offset.Zero, size)
-    val segments: List<PathSegment> = if (size.width == size.height) {
-        listOf(PathSegment.Circle(Point(size.width / 2.0, size.height / 2.0), size.width / 2.0))
+    val segments: List<CurveSegment> = if (size.width == size.height) {
+        listOf(CurveSegment.Circle(CurvePoint(size.width / 2.0, size.height / 2.0), size.width / 2.0))
     } else {
         // Read the actual legacy Capsule cubics. Its corner profile differs from the
         // newer toolbar capsule, so regenerating these from a radius would cause a jump.
         val outline = ContactCapsule.createOutline(size, LayoutDirection.Ltr, Density(1f)) as Outline.Generic
         val iterator = outline.path.iterator(PathIterator.ConicEvaluation.AsConic)
         val points = FloatArray(8)
-        buildList<PathSegment> {
-            fun point(index: Int) = Point(points[index].toDouble(), points[index + 1].toDouble())
-            var contourStart = Point.Zero
-            var current = Point.Zero
+        buildList<CurveSegment> {
+            fun point(index: Int) = CurvePoint(points[index].toDouble(), points[index + 1].toDouble())
+            var contourStart = CurvePoint.Zero
+            var current = CurvePoint.Zero
             while (iterator.hasNext()) {
                 when (iterator.next(points)) {
                     ComposePathSegment.Type.Move -> { contourStart = point(0); current = contourStart }
-                    ComposePathSegment.Type.Line -> { current = point(2); add(PathSegment.Line(point(0), current)) }
+                    ComposePathSegment.Type.Line -> { current = point(2); add(CurveSegment.Line(point(0), current)) }
                     ComposePathSegment.Type.Cubic -> {
                         current = point(6)
-                        add(PathSegment.Cubic(point(0), point(2), point(4), current))
+                        add(CurveSegment.Cubic(point(0), point(2), point(4), current))
                     }
                     ComposePathSegment.Type.Close -> {
                         // Capsule closes across its flat top; retain that edge in the
                         // extracted profile as well as in the original closed path.
-                        if (current != contourStart) add(PathSegment.Line(current, contourStart))
+                        if (current != contourStart) add(CurveSegment.Line(current, contourStart))
                         current = contourStart
                     }
                     ComposePathSegment.Type.Done -> Unit
@@ -1274,22 +1307,22 @@ private class ContactProfile(
 ) {
     private val scaleX = capsule.bounds.width.toDouble() / capsule.size.width
     private val scaleY = capsule.bounds.height.toDouble() / capsule.size.height
-    private val origin = Point(capsule.bounds.left.toDouble(), capsule.bounds.top.toDouble())
+    private val origin = CurvePoint(capsule.bounds.left.toDouble(), capsule.bounds.top.toDouble())
     val radiusX = min(capsule.size.width, capsule.size.height) / 2.0 * scaleX
     val radiusY = min(capsule.size.width, capsule.size.height) / 2.0 * scaleY
 
     fun jet(x: Double): CurveJet = transform(native.upper.jet((x - origin.x) / scaleX))
 
     private fun transform(jet: CurveJet): CurveJet {
-        val tangent = Point(jet.tangent.x * scaleX, jet.tangent.y * scaleY)
+        val tangent = CurvePoint(jet.tangent.x * scaleX, jet.tangent.y * scaleY)
         val speed = sqrt(tangent.x * tangent.x + tangent.y * tangent.y)
         return CurveJet(
-            Point(origin.x + jet.position.x * scaleX, origin.y + jet.position.y * scaleY),
+            CurvePoint(origin.x + jet.position.x * scaleX, origin.y + jet.position.y * scaleY),
             tangent / speed, jet.curvature * scaleX * scaleY / (speed * speed * speed),
         )
     }
 
-    fun attachment(target: Point, fromLeft: Boolean): CurveJet {
+    fun attachment(target: CurvePoint, fromLeft: Boolean): CurveJet {
         fun at(fraction: Double) = transform(native.upper.jetAt(if (fromLeft) fraction else 1.0 - fraction))
         fun distance(fraction: Double): Double {
             val delta = target - at(fraction).position
@@ -1361,43 +1394,51 @@ private class ContactProfile(
 
 /** Affine arcs stay native elliptical arcs instead of being approximated with cubics. */
 private data class ContactSegment(
-    val segment: PathSegment,
+    val segment: CurveSegment,
     val scaleX: Double = 1.0,
     val scaleY: Double = 1.0,
-    val origin: Point = Point.Zero,
+    val origin: CurvePoint = CurvePoint.Zero,
 ) {
-    private fun Point.transform() = Point(origin.x + x * scaleX, origin.y + y * scaleY)
-    val from: Point get() = segment.from.transform()
+    private fun CurvePoint.transform() = CurvePoint(origin.x + x * scaleX, origin.y + y * scaleY)
+    val from: CurvePoint get() = segment.from.transform()
 
-    fun drawTo(path: Path) {
-        when (val curve = segment) {
-            is PathSegment.Line -> curve.to.transform().let { path.lineTo(it.x.toFloat(), it.y.toFloat()) }
-            is PathSegment.Cubic -> {
-                val first = curve.p1.transform()
-                val second = curve.p2.transform()
-                val last = curve.p3.transform()
-                path.cubicTo(first.x.toFloat(), first.y.toFloat(), second.x.toFloat(), second.y.toFloat(), last.x.toFloat(), last.y.toFloat())
-            }
-            is PathSegment.Arc -> {
-                val center = curve.center.transform()
-                path.arcTo(Rect(
-                    (center.x - curve.radius * scaleX).toFloat(), (center.y - curve.radius * scaleY).toFloat(),
-                    (center.x + curve.radius * scaleX).toFloat(), (center.y + curve.radius * scaleY).toFloat(),
-                ), (curve.startAngle * 180.0 / PI).toFloat(), (curve.sweepAngle * 180.0 / PI).toFloat(), false)
-            }
-            is PathSegment.Circle -> {
-                val center = curve.center.transform()
-                path.addOval(Rect(
-                    (center.x - curve.radius * scaleX).toFloat(), (center.y - curve.radius * scaleY).toFloat(),
-                    (center.x + curve.radius * scaleX).toFloat(), (center.y + curve.radius * scaleY).toFloat(),
-                ))
-            }
-        }
-    }
+    fun drawTo(path: Path) = segment.drawTo(path, scaleX, scaleY, origin)
 
     fun mirrorAndReverse(): ContactSegment = copy(
-        segment = segment.reflectAndReverse(0.0), origin = Point(origin.x, -origin.y),
+        segment = segment.reflectAndReverse(0.0), origin = CurvePoint(origin.x, -origin.y),
     )
+}
+
+private fun CurveSegment.drawTo(
+    path: Path,
+    scaleX: Double = 1.0,
+    scaleY: Double = 1.0,
+    origin: CurvePoint = CurvePoint.Zero,
+) {
+    fun CurvePoint.transform() = CurvePoint(origin.x + x * scaleX, origin.y + y * scaleY)
+    when (val curve = this) {
+        is CurveSegment.Line -> curve.to.transform().let { path.lineTo(it.x.toFloat(), it.y.toFloat()) }
+        is CurveSegment.Cubic -> {
+            val first = curve.p1.transform()
+            val second = curve.p2.transform()
+            val last = curve.p3.transform()
+            path.cubicTo(first.x.toFloat(), first.y.toFloat(), second.x.toFloat(), second.y.toFloat(), last.x.toFloat(), last.y.toFloat())
+        }
+        is CurveSegment.Arc -> {
+            val center = curve.center.transform()
+            path.arcTo(Rect(
+                (center.x - curve.radius * scaleX).toFloat(), (center.y - curve.radius * scaleY).toFloat(),
+                (center.x + curve.radius * scaleX).toFloat(), (center.y + curve.radius * scaleY).toFloat(),
+            ), (curve.startAngle * 180.0 / PI).toFloat(), (curve.sweepAngle * 180.0 / PI).toFloat(), false)
+        }
+        is CurveSegment.Circle -> {
+            val center = curve.center.transform()
+            path.addOval(Rect(
+                (center.x - curve.radius * scaleX).toFloat(), (center.y - curve.radius * scaleY).toFloat(),
+                (center.x + curve.radius * scaleX).toFloat(), (center.y + curve.radius * scaleY).toFloat(),
+            ))
+        }
+    }
 }
 
 private data class ContactGeometry(val path: Path, val hasConsistentWinding: Boolean)
@@ -1429,8 +1470,8 @@ private fun contactCapsulePath(first: LiquidContactCapsule, second: LiquidContac
     // Ease the cross-sectional area so the neck opens into a rounded waist.
     val neckRadius = radius * sqrt(openingArea) * 0.6
     val tipGap = maxOf(0.0, gap) * (1.0 - approach)
-    val leftTip = Point(middleX - tipGap / 2.0, interpolate(first.bounds.center.y.toDouble(), centerY, approach))
-    val rightTip = Point(middleX + tipGap / 2.0, interpolate(second.bounds.center.y.toDouble(), centerY, approach))
+    val leftTip = CurvePoint(middleX - tipGap / 2.0, interpolate(first.bounds.center.y.toDouble(), centerY, approach))
+    val rightTip = CurvePoint(middleX + tipGap / 2.0, interpolate(second.bounds.center.y.toDouble(), centerY, approach))
 
     fun upper(firstProfile: ContactProfile, secondProfile: ContactProfile, mirror: Boolean): Pair<List<ContactSegment>, List<ContactSegment>> {
         val direction = if (mirror) -1.0 else 1.0
@@ -1443,9 +1484,9 @@ private fun contactCapsulePath(first: LiquidContactCapsule, second: LiquidContac
                 }
             }
         }
-        val seam = Point(middleX, seamY)
-        val leftTarget = if (joined) seam else Point(leftTip.x, leftTip.y * direction)
-        val rightTarget = if (joined) seam else Point(rightTip.x, rightTip.y * direction)
+        val seam = CurvePoint(middleX, seamY)
+        val leftTarget = if (joined) seam else CurvePoint(leftTip.x, leftTip.y * direction)
+        val rightTarget = if (joined) seam else CurvePoint(rightTip.x, rightTip.y * direction)
         val leftJet = firstProfile.attachment(leftTarget, fromLeft = true)
         val rightJet = secondProfile.attachment(rightTarget, fromLeft = false)
         val end = leftJet.position.x
@@ -1456,7 +1497,7 @@ private fun contactCapsulePath(first: LiquidContactCapsule, second: LiquidContac
         val rightTipSpeed: Double
         if (joined) {
             val curvature = if (neckRadius > 0.0) -1.0 / neckRadius else 0.0
-            leftEnd = CurveJet(seam, Point(1.0, 0.0), curvature)
+            leftEnd = CurveJet(seam, CurvePoint(1.0, 0.0), curvature)
             rightStart = leftEnd
             val speed = min(min(middleX - end, start - middleX) * 0.3, neckRadius * 0.7)
             leftTipSpeed = speed
@@ -1467,9 +1508,9 @@ private fun contactCapsulePath(first: LiquidContactCapsule, second: LiquidContac
             // segment ever crosses the empty space between the two tips.
             val leftTipRadius = left.radiusY * left.radiusY / left.radiusX * (1.0 - approach)
             val rightTipRadius = right.radiusY * right.radiusY / right.radiusX * (1.0 - approach)
-            leftEnd = CurveJet(Point(leftTip.x, leftTip.y * direction), Point(0.0, 1.0),
+            leftEnd = CurveJet(CurvePoint(leftTip.x, leftTip.y * direction), CurvePoint(0.0, 1.0),
                 if (leftTipRadius > 0.0) 1.0 / leftTipRadius else 0.0)
-            rightStart = CurveJet(Point(rightTip.x, rightTip.y * direction), Point(0.0, -1.0),
+            rightStart = CurveJet(CurvePoint(rightTip.x, rightTip.y * direction), CurvePoint(0.0, -1.0),
                 if (rightTipRadius > 0.0) 1.0 / rightTipRadius else 0.0)
             val leftDelta = leftEnd.position - leftJet.position
             val rightDelta = rightJet.position - rightStart.position
@@ -1511,10 +1552,10 @@ private fun contactCapsulePath(first: LiquidContactCapsule, second: LiquidContac
 }
 
 /** A G2 connector whose endpoint speeds can vanish independently at pinch-off. */
-private fun contactSpline(start: CurveJet, end: CurveJet, startSpeed: Double, endSpeed: Double, nativeStart: Boolean): List<PathSegment.Cubic> {
+private fun contactSpline(start: CurveJet, end: CurveJet, startSpeed: Double, endSpeed: Double, nativeStart: Boolean): List<CurveSegment.Cubic> {
     if (end.position.x <= start.position.x) return emptyList()
-    val normalStart = Point(-start.tangent.y, start.tangent.x)
-    val normalEnd = Point(-end.tangent.y, end.tangent.x)
+    val normalStart = CurvePoint(-start.tangent.y, start.tangent.x)
+    val normalEnd = CurvePoint(-end.tangent.y, end.tangent.x)
     val delta = end.position - start.position
     var firstSpeed = startSpeed
     var lastSpeed = endSpeed
@@ -1527,7 +1568,7 @@ private fun contactSpline(start: CurveJet, end: CurveJet, startSpeed: Double, en
     if (firstCurvatureX < 0.0) firstSpeed = min(firstSpeed, 2.0 * maxOf(0.0, start.tangent.x) / -firstCurvatureX)
     if (lastCurvatureX > 0.0) lastSpeed = min(lastSpeed, 2.0 * maxOf(0.0, end.tangent.x) / lastCurvatureX)
     val handle = sqrt(delta.x * delta.x + delta.y * delta.y) * 0.55
-    val reference = PathSegment.Cubic(
+    val reference = CurveSegment.Cubic(
         start.position,
         start.position + start.tangent * if (nativeStart) handle else min(handle, firstSpeed * 5.0 / 3.0),
         end.position - end.tangent * if (nativeStart) min(handle, lastSpeed * 5.0 / 3.0) else handle,
@@ -1535,8 +1576,8 @@ private fun contactSpline(start: CurveJet, end: CurveJet, startSpeed: Double, en
     )
     val firstControl = start.position + start.tangent * firstSpeed + normalStart * (start.curvature * firstSpeed * firstSpeed / 3.0)
     val lastControl = end.position - end.tangent * lastSpeed + normalEnd * (end.curvature * lastSpeed * lastSpeed / 3.0)
-    val firstInterior = reference.point(0.38).let { Point(it.x.coerceIn(firstControl.x, lastControl.x), it.y) }
-    val lastInterior = reference.point(0.62).let { Point(it.x.coerceIn(firstInterior.x, lastControl.x), it.y) }
+    val firstInterior = reference.point(0.38).let { CurvePoint(it.x.coerceIn(firstControl.x, lastControl.x), it.y) }
+    val lastInterior = reference.point(0.62).let { CurvePoint(it.x.coerceIn(firstInterior.x, lastControl.x), it.y) }
     val controls = listOf(
         start.position,
         start.position + start.tangent * (firstSpeed / 3.0),
@@ -1558,7 +1599,7 @@ private fun contactSpline(start: CurveJet, end: CurveJet, startSpeed: Double, en
         val parameter = index.toDouble() + 1.0
         val last = evaluateSpline(controls, knots, 3, parameter)
         val lastDerivative = evaluateSpline(derivative, derivativeKnots, 2, parameter)
-        PathSegment.Cubic(first, first + firstDerivative / 3.0, last - lastDerivative / 3.0, last).also {
+        CurveSegment.Cubic(first, first + firstDerivative / 3.0, last - lastDerivative / 3.0, last).also {
             first = last
             firstDerivative = lastDerivative
         }
@@ -1664,17 +1705,14 @@ internal data class ToolbarActionShape(
     }
 }
 
-private fun continuousActionSegments(bounds: Rect): List<PathSegment> {
-    val radius = min(bounds.width, bounds.height).toDouble() / 2.0
-    val origin = Point(bounds.left.toDouble(), bounds.top.toDouble())
-    return ToolbarContinuousShape.continuity.createRoundedRectanglePathSegments(
-        bounds.width.toDouble(), bounds.height.toDouble(), radius, radius, radius, radius,
-    ).map { segment ->
+private fun continuousActionSegments(bounds: Rect): List<CurveSegment> {
+    val origin = CurvePoint(bounds.left.toDouble(), bounds.top.toDouble())
+    return nativeContactProfile(bounds.size).segments.map { segment ->
         when (segment) {
-            is PathSegment.Line -> PathSegment.Line(segment.from + origin, segment.to + origin)
-            is PathSegment.Arc -> segment.copy(center = segment.center + origin)
-            is PathSegment.Circle -> segment.copy(center = segment.center + origin)
-            is PathSegment.Cubic -> PathSegment.Cubic(
+            is CurveSegment.Line -> CurveSegment.Line(segment.from + origin, segment.to + origin)
+            is CurveSegment.Arc -> segment.copy(center = segment.center + origin)
+            is CurveSegment.Circle -> segment.copy(center = segment.center + origin)
+            is CurveSegment.Cubic -> CurveSegment.Cubic(
                 segment.p0 + origin, segment.p1 + origin, segment.p2 + origin, segment.p3 + origin,
             )
         }
@@ -1691,7 +1729,8 @@ private fun appendContinuousActions(path: Path, actions: List<ToolbarActionOutli
             actions.last().bounds.right,
             actions.maxOf { it.bounds.bottom },
         )
-        path.addPath(continuousActionSegments(bounds).toPath())
+        val outline = ContactCapsule.createOutline(bounds.size, LayoutDirection.Ltr, Density(1f))
+        path.addPath(Path().apply { addOutline(outline) }, bounds.topLeft)
         return
     }
 
@@ -1727,7 +1766,7 @@ private fun appendContinuousActions(path: Path, actions: List<ToolbarActionOutli
             starts[index + 1] = interpolate(initialStart, second.left.toDouble(), progress)
         }
     }
-    val upper = mutableListOf<PathSegment>()
+    val upper = mutableListOf<CurveSegment>()
     profiles.forEachIndexed { index, profile ->
         upper.addAll(profile.trim(starts[index], ends[index]))
         if (index < actions.lastIndex) {
@@ -1756,14 +1795,14 @@ private fun appendContinuousActions(path: Path, actions: List<ToolbarActionOutli
     path.close()
 }
 
-private data class CurveJet(val position: Point, val tangent: Point, val curvature: Double)
+private data class CurveJet(val position: CurvePoint, val tangent: CurvePoint, val curvature: Double)
 
 /** Retains the library's actual arcs and cubics, including their G2 corner transitions. */
-private class ContinuousActionProfile(bounds: Rect, segments: List<PathSegment> = continuousActionSegments(bounds)) {
+private class ContinuousActionProfile(bounds: Rect, segments: List<CurveSegment> = continuousActionSegments(bounds)) {
     private val upper = segments.flatMap { segment ->
         when (segment) {
-            is PathSegment.Circle -> listOf(PathSegment.Arc(segment.center, segment.radius, PI, PI))
-            is PathSegment.Arc -> (-2..2).mapNotNull { turn ->
+            is CurveSegment.Circle -> listOf(CurveSegment.Arc(segment.center, segment.radius, PI, PI))
+            is CurveSegment.Arc -> (-2..2).mapNotNull { turn ->
                 val start = maxOf(segment.startAngle, PI + turn * 2.0 * PI)
                 val end = minOf(segment.startAngle + segment.sweepAngle, 2.0 * PI + turn * 2.0 * PI)
                 if (end > start) segment.copy(startAngle = start, sweepAngle = end - start) else null
@@ -1772,9 +1811,9 @@ private class ContinuousActionProfile(bounds: Rect, segments: List<PathSegment> 
                 segment.from.y <= bounds.center.y + 0.001 && segment.to.y <= bounds.center.y + 0.001
             ) listOf(segment) else emptyList()
         }
-    }.filterNot { it is PathSegment.Line && it.from == it.to }.sortedBy { it.from.x }
+    }.filterNot { it is CurveSegment.Line && it.from == it.to }.sortedBy { it.from.x }
 
-    val flatTop: ClosedFloatingPointRange<Double> = upper.filterIsInstance<PathSegment.Line>()
+    val flatTop: ClosedFloatingPointRange<Double> = upper.filterIsInstance<CurveSegment.Line>()
         .firstOrNull { it.from.y == bounds.top.toDouble() && it.to.y == bounds.top.toDouble() }
         ?.let { it.from.x..it.to.x }
         ?: (bounds.center.x.toDouble()..bounds.center.x.toDouble())
@@ -1790,7 +1829,7 @@ private class ContinuousActionProfile(bounds: Rect, segments: List<PathSegment> 
         return jet(upper[index], progress - index)
     }
 
-    private fun jet(segment: PathSegment, parameter: Double): CurveJet {
+    private fun jet(segment: CurveSegment, parameter: Double): CurveJet {
         val first = segment.derivative(parameter)
         val second = segment.secondDerivative(parameter)
         val speed = sqrt(first.x * first.x + first.y * first.y)
@@ -1800,7 +1839,7 @@ private class ContinuousActionProfile(bounds: Rect, segments: List<PathSegment> 
         )
     }
 
-    fun trim(startX: Double, endX: Double): List<PathSegment> = upper.mapNotNull { segment ->
+    fun trim(startX: Double, endX: Double): List<CurveSegment> = upper.mapNotNull { segment ->
         if (segment.to.x < startX || segment.from.x > endX) return@mapNotNull null
         val from = if (startX <= segment.from.x) 0.0 else segment.parameterAt(startX)
         val to = if (endX >= segment.to.x) 1.0 else segment.parameterAt(endX)
@@ -1808,7 +1847,7 @@ private class ContinuousActionProfile(bounds: Rect, segments: List<PathSegment> 
     }
 }
 
-private fun PathSegment.parameterAt(x: Double): Double {
+private fun CurveSegment.parameterAt(x: Double): Double {
     if (x <= from.x) return 0.0
     if (x >= to.x) return 1.0
     var low = 0.0
@@ -1820,61 +1859,61 @@ private fun PathSegment.parameterAt(x: Double): Double {
     return (low + high) / 2.0
 }
 
-private fun PathSegment.point(t: Double): Point = when (this) {
-    is PathSegment.Line -> from * (1.0 - t) + to * t
-    is PathSegment.Arc -> Point(center.x + radius * cos(startAngle + sweepAngle * t), center.y + radius * sin(startAngle + sweepAngle * t))
-    is PathSegment.Circle -> error("Circle segments are expanded before evaluation")
-    is PathSegment.Cubic -> {
+private fun CurveSegment.point(t: Double): CurvePoint = when (this) {
+    is CurveSegment.Line -> from * (1.0 - t) + to * t
+    is CurveSegment.Arc -> CurvePoint(center.x + radius * cos(startAngle + sweepAngle * t), center.y + radius * sin(startAngle + sweepAngle * t))
+    is CurveSegment.Circle -> error("Circle segments are expanded before evaluation")
+    is CurveSegment.Cubic -> {
         val s = 1.0 - t
         p0 * (s * s * s) + p1 * (3.0 * s * s * t) + p2 * (3.0 * s * t * t) + p3 * (t * t * t)
     }
 }
 
-private fun PathSegment.derivative(t: Double): Point = when (this) {
-    is PathSegment.Line -> to - from
-    is PathSegment.Arc -> Point(-sin(startAngle + sweepAngle * t), cos(startAngle + sweepAngle * t)) * (radius * sweepAngle)
-    is PathSegment.Circle -> error("Circle segments are expanded before evaluation")
-    is PathSegment.Cubic -> (p1 - p0) * (3.0 * (1.0 - t) * (1.0 - t)) +
+private fun CurveSegment.derivative(t: Double): CurvePoint = when (this) {
+    is CurveSegment.Line -> to - from
+    is CurveSegment.Arc -> CurvePoint(-sin(startAngle + sweepAngle * t), cos(startAngle + sweepAngle * t)) * (radius * sweepAngle)
+    is CurveSegment.Circle -> error("Circle segments are expanded before evaluation")
+    is CurveSegment.Cubic -> (p1 - p0) * (3.0 * (1.0 - t) * (1.0 - t)) +
         (p2 - p1) * (6.0 * (1.0 - t) * t) + (p3 - p2) * (3.0 * t * t)
 }
 
-private fun PathSegment.secondDerivative(t: Double): Point = when (this) {
-    is PathSegment.Line -> Point.Zero
-    is PathSegment.Arc -> Point(-cos(startAngle + sweepAngle * t), -sin(startAngle + sweepAngle * t)) * (radius * sweepAngle * sweepAngle)
-    is PathSegment.Circle -> error("Circle segments are expanded before evaluation")
-    is PathSegment.Cubic -> (p2 - p1 * 2.0 + p0) * (6.0 * (1.0 - t)) + (p3 - p2 * 2.0 + p1) * (6.0 * t)
+private fun CurveSegment.secondDerivative(t: Double): CurvePoint = when (this) {
+    is CurveSegment.Line -> CurvePoint.Zero
+    is CurveSegment.Arc -> CurvePoint(-cos(startAngle + sweepAngle * t), -sin(startAngle + sweepAngle * t)) * (radius * sweepAngle * sweepAngle)
+    is CurveSegment.Circle -> error("Circle segments are expanded before evaluation")
+    is CurveSegment.Cubic -> (p2 - p1 * 2.0 + p0) * (6.0 * (1.0 - t)) + (p3 - p2 * 2.0 + p1) * (6.0 * t)
 }
 
-private fun PathSegment.trim(from: Double, to: Double): PathSegment = when (this) {
-    is PathSegment.Line -> PathSegment.Line(point(from), point(to))
-    is PathSegment.Arc -> copy(startAngle = startAngle + sweepAngle * from, sweepAngle = sweepAngle * (to - from))
-    is PathSegment.Circle -> error("Circle segments are expanded before trimming")
-    is PathSegment.Cubic -> {
+private fun CurveSegment.trim(from: Double, to: Double): CurveSegment = when (this) {
+    is CurveSegment.Line -> CurveSegment.Line(point(from), point(to))
+    is CurveSegment.Arc -> copy(startAngle = startAngle + sweepAngle * from, sweepAngle = sweepAngle * (to - from))
+    is CurveSegment.Circle -> error("Circle segments are expanded before trimming")
+    is CurveSegment.Cubic -> {
         val first = point(from)
         val last = point(to)
-        PathSegment.Cubic(
+        CurveSegment.Cubic(
             first, first + derivative(from) * ((to - from) / 3.0),
             last - derivative(to) * ((to - from) / 3.0), last,
         )
     }
 }
 
-private fun PathSegment.reflectAndReverse(centerY: Double): PathSegment {
-    fun Point.reflect() = Point(x, 2.0 * centerY - y)
+private fun CurveSegment.reflectAndReverse(centerY: Double): CurveSegment {
+    fun CurvePoint.reflect() = CurvePoint(x, 2.0 * centerY - y)
     return when (this) {
-        is PathSegment.Line -> PathSegment.Line(to.reflect(), from.reflect())
-        is PathSegment.Arc -> copy(center = center.reflect(), startAngle = -startAngle - sweepAngle)
-        is PathSegment.Circle -> copy(center = center.reflect())
-        is PathSegment.Cubic -> PathSegment.Cubic(p3.reflect(), p2.reflect(), p1.reflect(), p0.reflect())
+        is CurveSegment.Line -> CurveSegment.Line(to.reflect(), from.reflect())
+        is CurveSegment.Arc -> copy(center = center.reflect(), startAngle = -startAngle - sweepAngle)
+        is CurveSegment.Circle -> copy(center = center.reflect())
+        is CurveSegment.Cubic -> CurveSegment.Cubic(p3.reflect(), p2.reflect(), p1.reflect(), p0.reflect())
     }
 }
 
-private fun curvatureMatchedBridge(start: CurveJet, end: CurveJet, neckY: Double, radius: Double, separation: Double): List<PathSegment.Cubic> {
+private fun curvatureMatchedBridge(start: CurveJet, end: CurveJet, neckY: Double, radius: Double, separation: Double): List<CurveSegment.Cubic> {
     val span = end.position.x - start.position.x
     if (span <= 0.0) return emptyList()
     val speed = min(span * 0.3, radius * (1.0 - separation) * 0.7)
-    val normalStart = Point(-start.tangent.y, start.tangent.x)
-    val normalEnd = Point(-end.tangent.y, end.tangent.x)
+    val normalStart = CurvePoint(-start.tangent.y, start.tangent.x)
+    val normalEnd = CurvePoint(-end.tangent.y, end.tangent.x)
     val middle = (start.position.x + end.position.x) / 2.0
     // For the clamped uniform cubic spline, C'(0)=3(P1-P0) and
     // C''(0)=3(P2-3P1+2P0). These controls therefore match the library jet exactly:
@@ -1883,8 +1922,8 @@ private fun curvatureMatchedBridge(start: CurveJet, end: CurveJet, neckY: Double
         start.position,
         start.position + start.tangent * (speed / 3.0),
         start.position + start.tangent * speed + normalStart * (start.curvature * speed * speed / 3.0),
-        Point(middle - span * 0.12, neckY),
-        Point(middle + span * 0.12, neckY),
+        CurvePoint(middle - span * 0.12, neckY),
+        CurvePoint(middle + span * 0.12, neckY),
         end.position - end.tangent * speed + normalEnd * (end.curvature * speed * speed / 3.0),
         end.position - end.tangent * (speed / 3.0),
         end.position,
@@ -1902,7 +1941,7 @@ private fun curvatureMatchedBridge(start: CurveJet, end: CurveJet, neckY: Double
         val to = index.toDouble() + 1.0
         val last = evaluateSpline(controls, knots, 3, to)
         val lastDerivative = evaluateSpline(derivative, derivativeKnots, 2, to)
-        PathSegment.Cubic(
+        CurveSegment.Cubic(
             first, first + firstDerivative / 3.0,
             last - lastDerivative / 3.0, last,
         ).also {
@@ -1912,7 +1951,7 @@ private fun curvatureMatchedBridge(start: CurveJet, end: CurveJet, neckY: Double
     }
 }
 
-private fun evaluateSpline(controls: List<Point>, knots: DoubleArray, degree: Int, parameter: Double): Point {
+private fun evaluateSpline(controls: List<CurvePoint>, knots: DoubleArray, degree: Int, parameter: Double): CurvePoint {
     val span = if (parameter >= knots[controls.size]) controls.lastIndex else
         (degree..controls.lastIndex).first { parameter < knots[it + 1] }
     val points = MutableList(degree + 1) { controls[span - degree + it] }

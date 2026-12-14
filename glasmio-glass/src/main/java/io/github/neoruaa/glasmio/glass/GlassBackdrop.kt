@@ -39,10 +39,10 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.requireView
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
@@ -57,7 +57,9 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.isLocalColorFill
 import io.github.neoruaa.glasmio.glass.render.backdrops.isUnitTranslation
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberBoundedLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.recordingSignature
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.internal.traceGlasmioRender
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.ceil
@@ -136,7 +138,7 @@ private fun BackdropHost(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(backdrop)
+                    .layerBackdrop(backdrop, reuseContent = true)
                     .trackBackdropPosition(backdrop),
             ) {
                 sampledContent(backdrop)
@@ -178,6 +180,9 @@ class CrossWindowBackdrop(
     private val renderScale: Float = 1f,
     private val captureHeight: Dp? = null,
     private val sourceFrame: State<Int>? = null,
+    private val captureFromTop: Boolean = false,
+    private val captureDensity: Density? = null,
+    private val onObserveSource: (() -> (() -> Unit))? = null,
 ) : Backdrop {
 
     private val sourceToGlass = Matrix()
@@ -188,29 +193,45 @@ class CrossWindowBackdrop(
 
     override val isCoordinatesDependent: Boolean get() = true
 
-    override fun observeSourceChanges(observer: () -> Unit): () -> Unit = source.observeSourceChanges(observer)
+    override fun observeSourceChanges(observer: () -> Unit): () -> Unit {
+        val stopObserving = source.observeSourceChanges(observer)
+        val release = onObserveSource?.invoke() ?: return stopObserving
+        return {
+            stopObserving()
+            release()
+        }
+    }
 
     override fun DrawScope.drawBackdrop(
         density: Density,
         coordinates: LayoutCoordinates?,
         layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    ) = drawSource(density, coordinates, refreshRaster = true)
+
+    internal fun DrawScope.drawSource(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        refreshRaster: Boolean,
     ) {
         val glassCoordinates = coordinates ?: return
         if (!glassCoordinates.isAttached) return
         val sourceCoordinates = backdropSourcePositions[source]?.get()?.takeIf { it.isAttached } ?: return
         // A window draw includes foreground changes isolated in child graphics layers.
         val crossWindow = glassCoordinates.findRootCoordinates() !== sourceCoordinates.findRootCoordinates()
-        val frame = if (crossWindow) {
+        val frame = if (crossWindow && !refreshRaster && recordedSourceFrame != null) {
+            recordedSourceFrame
+        } else if (crossWindow) {
             (sourceFrame ?: backdropSourceFrames[source])?.value
         } else null
         val sourceSize = source.graphicsLayer.size
-        val captureTop = captureHeight?.let {
-            (sourceSize.height - with(density) { it.roundToPx() }).coerceAtLeast(0)
-        } ?: 0
+        val captureRows = captureHeight?.let {
+            with(captureDensity ?: density) { it.roundToPx() }.coerceIn(0, sourceSize.height)
+        } ?: sourceSize.height
+        val captureTop = if (captureFromTop) 0 else sourceSize.height - captureRows
         val layer = rasterized?.also { cached ->
             val bufferSize = IntSize(
                 ceil(sourceSize.width * renderScale).toInt(),
-                ceil((sourceSize.height - captureTop) * renderScale).toInt(),
+                ceil(captureRows * renderScale).toInt(),
             )
             if (bufferSize.width <= 0 || bufferSize.height <= 0) return
             val slot = detachedSlot?.takeIf { crossWindow && drawContext.canvas.nativeCanvas.isHardwareAccelerated }
@@ -225,15 +246,17 @@ class CrossWindowBackdrop(
             ) {
                 cached.clip = true
                 cached.compositingStrategy = CompositingStrategy.Offscreen
-                cached.record(bufferSize) {
-                    if (image != null) {
-                        drawImage(image)
-                    } else {
-                        withTransform({
-                            scale(renderScale, renderScale, Offset.Zero)
-                            translate(0f, -captureTop.toFloat())
-                        }) {
-                            drawLayer(source.graphicsLayer)
+                traceGlasmioRender({ "Glasmio.Backdrop.raster ${bufferSize.width}x${bufferSize.height} y=$captureTop" }) {
+                    cached.record(bufferSize) {
+                        if (image != null) {
+                            drawImage(image)
+                        } else {
+                            withTransform({
+                                scale(renderScale, renderScale, Offset.Zero)
+                                translate(0f, -captureTop.toFloat())
+                            }) {
+                                drawLayer(source.graphicsLayer)
+                            }
                         }
                     }
                 }
@@ -359,9 +382,11 @@ fun rememberRasterizedBackdrop(source: LayerBackdrop, enabled: Boolean = true): 
 @Composable
 fun rememberSharedGlassBackdrop(base: Backdrop, source: LayerBackdrop): Backdrop {
     val full = rememberGraphicsLayer()
+    val top = rememberGraphicsLayer()
     val bottom = rememberGraphicsLayer()
-    return remember(base, source, full, bottom) {
-        SharedGlassBackdrop(base, source, full, bottom)
+    val density = LocalDensity.current
+    return remember(base, source, full, top, bottom, density) {
+        SharedGlassBackdrop(base, source, full, bottom, topRaster = top, captureDensity = density)
     }
 }
 
@@ -401,6 +426,9 @@ internal fun Backdrop.observeDetachedSharedBackdrop(
 internal fun Backdrop.hasDeferredSharedCapture(): Boolean =
     this is SharedGlassBackdrop && hasDeferredCapture
 
+internal fun Backdrop.sharedGlassRecordingSignature(consumer: LayoutCoordinates, region: Rect): Any? =
+    (this as? SharedGlassBackdrop)?.recordingSignature(consumer, region)
+
 /** A morph records in root coordinates, but only needs pixels inside its capture viewport. */
 interface ViewportBackdrop : Backdrop {
     fun DrawScope.drawViewport(density: Density, coordinates: LayoutCoordinates, viewport: Rect)
@@ -414,7 +442,7 @@ internal fun Backdrop.hasBuiltInGlassLayerBlockIndependentSource(): Boolean = wh
     else -> false
 }
 
-private val BottomCaptureHeight = 240.dp
+private val EdgeCaptureHeight = 240.dp
 
 private class SharedGlassBackdrop(
     private val base: Backdrop,
@@ -424,12 +452,19 @@ private class SharedGlassBackdrop(
     private val detachedCapture: DetachedSharedBackdrop? = null,
     private val deferredCapture: DeferredDetachedCapture? = null,
     private val liveFallback: SharedGlassBackdrop? = null,
+    topRaster: GraphicsLayer? = null,
+    private val captureDensity: Density? = null,
 ) : ViewportBackdrop {
     private val full: CrossWindowBackdrop = liveFallback?.full ?: CrossWindowBackdrop(source, fullRaster, renderScale = 0.5f).apply {
         detachedSlot = detachedCapture?.full
     }
+    private val top: CrossWindowBackdrop? = liveFallback?.top ?: topRaster?.let {
+        CrossWindowBackdrop(source, it, renderScale = 0.5f, captureHeight = EdgeCaptureHeight,
+            captureFromTop = true, captureDensity = captureDensity)
+    }
     private val bottom: CrossWindowBackdrop = liveFallback?.bottom ?: CrossWindowBackdrop(
-        source, bottomRaster, renderScale = 0.5f, captureHeight = BottomCaptureHeight,
+        source, bottomRaster, renderScale = 0.5f, captureHeight = EdgeCaptureHeight,
+        captureDensity = captureDensity,
     ).apply {
         detachedSlot = detachedCapture?.bottom
     }
@@ -441,7 +476,8 @@ private class SharedGlassBackdrop(
     ): SharedGlassBackdrop = SharedGlassBackdrop(base, source, fullLayer, bottomLayer, capture)
 
     fun withDeferredCapture(activation: DeferredDetachedCapture): Backdrop =
-        SharedGlassBackdrop(base, source, null, null, deferredCapture = activation, liveFallback = this)
+        SharedGlassBackdrop(base, source, null, null, deferredCapture = activation, liveFallback = this,
+            captureDensity = captureDensity)
 
     val hasDeferredCapture: Boolean get() = deferredCapture != null
 
@@ -462,6 +498,13 @@ private class SharedGlassBackdrop(
         val baseObservation = base.observeSourceChanges(observer)
         val sourceObservation = source.observeSourceChanges(observer)
         return { baseObservation(); sourceObservation() }
+    }
+
+    fun recordingSignature(consumer: LayoutCoordinates, region: Rect): Any? {
+        if (base !== source || deferredCapture != null || detachedCapture != null) return null
+        val recorded = backdropSourcePositions[source]?.get()?.takeIf { it.isAttached } ?: return null
+        if (!consumer.isAttached || recorded.findRootCoordinates() !== consumer.findRootCoordinates()) return null
+        return source.recordingSignature(consumer, region)
     }
 
     internal fun boundedSamples(coordinates: LayoutCoordinates, logicalSize: Size): Rect? {
@@ -486,14 +529,37 @@ private class SharedGlassBackdrop(
     private val sampleToConsumer = Matrix()
     private val screenToConsumerBounds = Matrix()
 
-    private fun sample(density: Density, coordinates: LayoutCoordinates?, top: Float): Backdrop {
-        val recorded = backdropSourcePositions[source]?.get()
-        if (coordinates?.isAttached != true || recorded?.isAttached != true) return full
-        val sourceTop = coordinates.positionOnScreen().y - recorded.positionOnScreen().y + top
-        val bandTop = source.graphicsLayer.size.height - with(density) { BottomCaptureHeight.toPx() }
-        // Include the largest navigation lens/blur padding. Upper controls and full-sheet
-        // captures use the full page; bottom morphs never replay the top toolbar's blur.
-        return if (sourceTop - with(density) { 32.dp.toPx() } >= bandTop) bottom else full
+    private fun sample(density: Density, coordinates: LayoutCoordinates?, viewport: Rect): Backdrop {
+        if (coordinates?.isAttached != true) return full
+        if (source.snapshotTransformIn(coordinates, sampleToConsumer.values) == null) return full
+        sampleToConsumer.invert()
+        val bounds = sampleToConsumer.map(viewport)
+        if (!bounds.top.isFinite() || !bounds.bottom.isFinite()) return full
+        val sourceDensity = captureDensity ?: density
+        val bandHeight = with(sourceDensity) { EdgeCaptureHeight.roundToPx() }
+        val padding = with(sourceDensity) { 48.dp.toPx() }
+        // Leave room for the lens and its blur support outside the visible viewport.
+        if (top != null && bounds.bottom + padding <= bandHeight) return top
+        val bandTop = source.graphicsLayer.size.height - bandHeight
+        return if (bounds.top - padding >= bandTop) bottom else full
+    }
+
+    private fun DrawScope.drawSample(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        viewport: Rect,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    ) {
+        val selected = sample(density, coordinates, viewport)
+        traceGlasmioRender({
+            when (selected) {
+                top -> "Glasmio.Backdrop.Replay.Top"
+                bottom -> "Glasmio.Backdrop.Replay.Bottom"
+                else -> "Glasmio.Backdrop.Replay.Full"
+            }
+        }) {
+            with(selected) { drawBackdrop(density, coordinates, layerBlock) }
+        }
     }
 
     override fun DrawScope.drawBackdrop(
@@ -506,7 +572,7 @@ private class SharedGlassBackdrop(
             with(ready) { drawBackdrop(density, coordinates, layerBlock) }
         } else {
             if (base !== source) with(base) { drawBackdrop(density, coordinates, layerBlock) }
-            with(sample(density, coordinates, 0f)) { drawBackdrop(density, coordinates, layerBlock) }
+            drawSample(density, coordinates, Rect(Offset.Zero, size), layerBlock)
         }
     }
 
@@ -520,7 +586,7 @@ private class SharedGlassBackdrop(
             with(ready) { drawViewport(density, coordinates, viewport) }
         } else {
             if (base !== source) with(base) { drawBackdrop(density, coordinates, null) }
-            with(sample(density, coordinates, viewport.top)) { drawBackdrop(density, coordinates, null) }
+            drawSample(density, coordinates, viewport, null)
         }
     }
 }

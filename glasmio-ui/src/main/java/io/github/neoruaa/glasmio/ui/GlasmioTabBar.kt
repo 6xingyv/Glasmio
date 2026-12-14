@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toIntSize
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassAppearance
@@ -509,7 +509,7 @@ fun <T> GlasmioTabBar(
                         .graphicsLayer { alpha = 0.004f }
                         .drawPlainBackdrop(
                             backdrop = emptyBackdrop(),
-                            shape = { ContinuousRoundedRectangle(8.dp) },
+                            shape = { RoundedRectangle(8.dp) },
                             samplingScale = { _, _ -> 0.5f },
                             effects = { warmupNativeSheetGlass(colors.isDark) },
                         ),

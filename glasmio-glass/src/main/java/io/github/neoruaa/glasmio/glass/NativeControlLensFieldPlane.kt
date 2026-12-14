@@ -8,8 +8,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
-import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
+import com.kyant.shapes.RoundedCornerStyle
+import com.kyant.shapes.RoundedRectangle
 import io.github.neoruaa.glasmio.glass.render.BackdropEffectScopeImpl
 import io.github.neoruaa.glasmio.glass.render.asAndroidRuntimeShader
 import io.github.neoruaa.glasmio.glass.render.optics.GlassSdfShader
@@ -66,7 +67,12 @@ internal fun BackdropEffectScopeImpl.nativeControlLensFieldPlane(
     consumerSceneBottom: Int = scene.bottom,
     consumerStorageSize: IntSize = storageSize,
 ): NativeControlLensFieldPlane? {
-    if (shape !is Capsule && shape !is ContinuousRoundedRectangle) return null
+    val style = when (shape) {
+        is Capsule -> shape.style
+        is RoundedRectangle -> shape.style
+        else -> return null
+    }
+    if (style != RoundedCornerStyle.Continuous) return null
     if (!nativeGlassHardwareRendering || samplingScale != 1f) return null
     if (!surfaceSize.width.isFinite() || !surfaceSize.height.isFinite() ||
         surfaceSize.width <= 0f || surfaceSize.height <= 0f ||

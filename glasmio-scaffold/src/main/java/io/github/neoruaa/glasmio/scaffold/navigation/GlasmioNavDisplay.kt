@@ -72,7 +72,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import android.view.RoundedCorner
 import androidx.compose.ui.platform.LocalView
-import com.kyant.capsule.AbsoluteContinuousRoundedRectangle
+import com.kyant.shapes.UnevenRoundedRectangle
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastForEachReversed
@@ -368,15 +369,16 @@ fun <T : Any> GlasmioNavDisplay(
     val density = LocalDensity.current
     val windowInsets = LocalView.current.rootWindowInsets
     val fallbackCorner = if (transitionEffects.enableCornerClip && windowInsets == null) getRoundedCorner() else 0.dp
-    val windowShape = remember(density, windowInsets, fallbackCorner) {
+    val windowShape = remember(density, windowInsets, fallbackCorner, layoutDirection) {
         with(density) {
             fun radius(position: Int) = if (windowInsets == null) fallbackCorner
                 else (windowInsets.getRoundedCorner(position)?.radius ?: 0).toDp()
-            AbsoluteContinuousRoundedRectangle(
-                topLeft = radius(RoundedCorner.POSITION_TOP_LEFT),
-                topRight = radius(RoundedCorner.POSITION_TOP_RIGHT),
-                bottomRight = radius(RoundedCorner.POSITION_BOTTOM_RIGHT),
-                bottomLeft = radius(RoundedCorner.POSITION_BOTTOM_LEFT),
+            val ltr = layoutDirection == LayoutDirection.Ltr
+            UnevenRoundedRectangle(
+                topStart = radius(if (ltr) RoundedCorner.POSITION_TOP_LEFT else RoundedCorner.POSITION_TOP_RIGHT),
+                topEnd = radius(if (ltr) RoundedCorner.POSITION_TOP_RIGHT else RoundedCorner.POSITION_TOP_LEFT),
+                bottomEnd = radius(if (ltr) RoundedCorner.POSITION_BOTTOM_RIGHT else RoundedCorner.POSITION_BOTTOM_LEFT),
+                bottomStart = radius(if (ltr) RoundedCorner.POSITION_BOTTOM_LEFT else RoundedCorner.POSITION_BOTTOM_RIGHT),
             )
         }
     }

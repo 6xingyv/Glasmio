@@ -9,6 +9,8 @@
 
 package io.github.neoruaa.glasmio.glass.render.backdrops
 
+import io.github.neoruaa.glasmio.glass.sharedGlassRecordingSignature
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
@@ -165,7 +167,8 @@ internal fun Backdrop.recordingSignature(consumer: LayoutCoordinates, region: Re
         )
         is CombinedBackdrops -> backdrops.map { it.recordingSignature(consumer, region) ?: return null }
         // These draw without reading any coordinates.
-        else -> if (hasBuiltInCoordinateIndependentSource()) PositionIndependentSource else null
+        else -> if (hasBuiltInCoordinateIndependentSource()) PositionIndependentSource
+            else sharedGlassRecordingSignature(consumer, region)
     }
 }
 

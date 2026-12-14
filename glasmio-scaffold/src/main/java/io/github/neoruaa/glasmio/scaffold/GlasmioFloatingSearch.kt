@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -206,9 +207,12 @@ fun GlasmioFloatingSearch(
     }
     BackHandler(enabled = active && handleBack && !imeVisible, onBack = dismiss)
 
-    val resultsBackdrop = rememberLayerBackdrop()
-    val toolbarBackdrop = rememberCombinedBackdrop(backdrop, resultsBackdrop)
     val usesBackdrop = LocalGlassAppearance.current.usesBackdrop
+    val resultsVisibility = remember { MutableTransitionState(active) }
+    resultsVisibility.targetState = active
+    val captureResults = usesBackdrop && (active || resultsVisibility.currentState || !resultsVisibility.isIdle)
+    val resultsBackdrop = rememberLayerBackdrop()
+    val toolbarBackdrop = if (captureResults) rememberCombinedBackdrop(backdrop, resultsBackdrop) else backdrop
     val morph = transition ?: rememberGlasmioSearchTransition(active)
     var openingSourceBounds by remember { mutableStateOf(sourceBoundsInWindow) }
     val currentSourceBounds by rememberUpdatedState(sourceBoundsInWindow)
@@ -229,11 +233,11 @@ fun GlasmioFloatingSearch(
         // feed its own glass pixels back into the sampled source.
         Box(
             Modifier.matchParentSize().glasmioAdaptiveContent().padding(top = resultsHeaderInset).then(
-                if (usesBackdrop) Modifier.layerBackdrop(resultsBackdrop).trackBackdropPosition(resultsBackdrop)
+                if (captureResults) Modifier.layerBackdrop(resultsBackdrop, reuseContent = true).trackBackdropPosition(resultsBackdrop)
                 else Modifier,
             ),
         ) {
-            AnimatedVisibility(visible = active, enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(visibleState = resultsVisibility, enter = fadeIn(), exit = fadeOut()) {
                 Box(
                     Modifier.fillMaxSize().background(
                         if (query.text.isEmpty()) Color.Transparent else MaterialTheme.colorScheme.background,

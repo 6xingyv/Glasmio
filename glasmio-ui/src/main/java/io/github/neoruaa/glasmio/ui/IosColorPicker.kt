@@ -44,7 +44,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
 import kotlin.math.roundToInt
 
 /** Localizable labels for the color picker. */
@@ -122,7 +122,7 @@ fun GlasmioColorPicker(
                 )
                 Spacer(Modifier.height(12.dp))
                 when (mode) {
-                    0 -> Column(Modifier.fillMaxWidth().height(296.dp).clip(ContinuousRoundedRectangle(10.dp))) {
+                    0 -> Column(Modifier.fillMaxWidth().height(296.dp).clip(RoundedRectangle(10.dp))) {
                         IosColorGrid.forEach { row ->
                             Row(Modifier.fillMaxWidth().weight(1f)) {
                                 row.forEach { swatch ->
@@ -162,7 +162,7 @@ fun GlasmioColorPicker(
                     )
                     Box(
                         Modifier
-                            .background(LocalGlassColors.current.elevatedBackground, ContinuousRoundedRectangle(8.dp))
+                            .background(LocalGlassColors.current.elevatedBackground, RoundedRectangle(8.dp))
                             .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
                         Text("${(opacity * 100).toInt()}%", style = IosTypography.headline)
@@ -174,7 +174,7 @@ fun GlasmioColorPicker(
                     horizontalArrangement = Arrangement.spacedBy(30.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Box(Modifier.size(75.dp).clip(ContinuousRoundedRectangle(10.dp)).background(previewColor))
+                    Box(Modifier.size(75.dp).clip(RoundedRectangle(10.dp)).background(previewColor))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(15.dp)) {
                         quickColors.chunked(5).forEachIndexed { rowIndex, swatches ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -280,7 +280,7 @@ private fun ColorDot(
 @Composable
 private fun SpectrumPicker(color: Color, onColor: (Color) -> Unit) {
     val spectrum = listOf(0xFFFF3B30, 0xFFFF9500, 0xFFFFCC00, 0xFF34C759, 0xFF00C7BE, 0xFF0088FF, 0xFF5856D6, 0xFFAF52DE, 0xFFFF2D55).map(::Color)
-    Row(Modifier.fillMaxWidth().height(224.dp).clip(ContinuousRoundedRectangle(10.dp))) {
+    Row(Modifier.fillMaxWidth().height(224.dp).clip(RoundedRectangle(10.dp))) {
         spectrum.forEach { swatch -> Box(Modifier.weight(1f).fillMaxSize().background(swatch).clickable { onColor(swatch) }) }
     }
 }

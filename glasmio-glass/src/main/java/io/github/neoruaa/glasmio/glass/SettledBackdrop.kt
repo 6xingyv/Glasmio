@@ -37,11 +37,15 @@ fun rememberSettledBackdrop(
     sourceView: View,
     isSettled: () -> Boolean,
     refreshWhileMoving: Boolean,
+    allowRefresh: () -> Boolean = { true },
 ): SettledBackdrop {
     val source = rememberCrossWindowBackdrop(backdrop)
     val currentGate = rememberUpdatedState(isSettled)
+    val currentAllowRefresh = rememberUpdatedState(allowRefresh)
     val settled = remember(source, refreshWhileMoving) {
-        SettledBackdrop(source, refreshWhileMoving) { currentGate.value() }
+        SettledBackdrop(source, refreshWhileMoving, { currentGate.value() }) {
+            currentAllowRefresh.value()
+        }
     }
     val consumerView = LocalView.current
     DisposableEffect(settled, sourceView, consumerView) {
@@ -58,13 +62,14 @@ class SettledBackdrop internal constructor(
     private val source: Backdrop,
     internal val refreshWhileMoving: Boolean,
     private val settled: () -> Boolean,
+    private val allowRefresh: () -> Boolean,
 ) : ViewportBackdrop {
     private val version = mutableIntStateOf(0)
     private val observers = LinkedHashSet<() -> Unit>()
     private var observerSnapshot = emptyList<() -> Unit>()
 
     val isSettled: Boolean get() = settled()
-    internal val canRefresh: Boolean get() = refreshWhileMoving || isSettled
+    internal val canRefresh: Boolean get() = allowRefresh() && (refreshWhileMoving || isSettled)
     val revision: Int get() = version.intValue
     override val isCoordinatesDependent: Boolean get() = source.isCoordinatesDependent
     internal fun hasLayerBlockIndependentSource(): Boolean = source.hasBuiltInLayerBlockIndependentSource()
@@ -110,11 +115,16 @@ class SettledBackdrop internal constructor(
         density: Density,
         coordinates: LayoutCoordinates?,
         layerBlock: (GraphicsLayerScope.() -> Unit)?,
-    ) = with(source) { drawBackdrop(density, coordinates, layerBlock) }
+    ) {
+        when (val backdrop = source) {
+            is CrossWindowBackdrop -> with(backdrop) { drawSource(density, coordinates, allowRefresh()) }
+            else -> with(backdrop) { drawBackdrop(density, coordinates, layerBlock) }
+        }
+    }
 
     override fun DrawScope.drawViewport(density: Density, coordinates: LayoutCoordinates, viewport: Rect) {
         val backdrop = source
         if (backdrop is ViewportBackdrop) with(backdrop) { drawViewport(density, coordinates, viewport) }
-        else with(backdrop) { drawBackdrop(density, coordinates) }
+        else drawBackdrop(density, coordinates, null)
     }
 }

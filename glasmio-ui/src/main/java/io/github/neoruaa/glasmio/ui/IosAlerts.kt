@@ -71,7 +71,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.glass.render.shadow.Shadow
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 
@@ -330,7 +330,7 @@ private fun AlertSurface(
     } else {
         emptyBackdrop()
     }
-    val alertShape = ContinuousRoundedRectangle(34.dp)
+    val alertShape = RoundedRectangle(34.dp)
     val pressProgress = remember(interactiveHighlight) {
         derivedStateOf { interactiveHighlight.pressProgress }
     }
@@ -451,7 +451,7 @@ fun GlasmioAlertFieldGroup(
         modifier
             .fillMaxWidth()
             .padding(bottom = 19.dp)
-            .clip(ContinuousRoundedRectangle(26.dp))
+            .clip(RoundedRectangle(26.dp))
             .background(
                 if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color(0x28787880),
             ),

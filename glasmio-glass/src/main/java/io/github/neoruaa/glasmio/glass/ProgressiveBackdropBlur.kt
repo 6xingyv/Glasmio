@@ -28,6 +28,7 @@ import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop
 import io.github.neoruaa.glasmio.glass.render.effects.blur
 import io.github.neoruaa.glasmio.glass.render.effects.runtimeShaderEffect
 import io.github.neoruaa.glasmio.glass.render.isRuntimeShaderSupported
+import io.github.neoruaa.glasmio.glass.render.internal.traceGlasmioRender
 
 private val ProgressiveBlurSamplingScale: (Size, Density) -> Float = { _, _ -> 0.5f }
 
@@ -434,13 +435,17 @@ private class ScrollEdgeContentFadeNode(
         }
         // Non-solid/wallpaper/glass background: single content pass inside offscreen saveLayer + DstIn mask.
         val nativeCanvas = drawContext.canvas.nativeCanvas
-        val save = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
-        try {
-            drawContent()
-            val extent = if (nativeCanvas.isHardwareAccelerated) Size(size.width, maskHeight) else size
-            drawRect(maskBrush(reveal, top, header, Color.Unspecified), size = extent, blendMode = BlendMode.DstIn)
-        } finally {
-            nativeCanvas.restoreToCount(save)
+        traceGlasmioRender({
+            "Glasmio.ScrollFade.Mask.record ${size.width.toInt()}x${size.height.toInt()} band=${maskHeight.toInt()}"
+        }) {
+            val save = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
+            try {
+                drawContent()
+                val extent = if (nativeCanvas.isHardwareAccelerated) Size(size.width, maskHeight) else size
+                drawRect(maskBrush(reveal, top, header, Color.Unspecified), size = extent, blendMode = BlendMode.DstIn)
+            } finally {
+                nativeCanvas.restoreToCount(save)
+            }
         }
     }
 }

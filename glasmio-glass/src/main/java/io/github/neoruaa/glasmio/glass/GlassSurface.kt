@@ -99,7 +99,7 @@ import io.github.neoruaa.glasmio.glass.render.effects.vibrancy
 import io.github.neoruaa.glasmio.glass.render.highlight.Highlight
 import io.github.neoruaa.glasmio.glass.render.highlight.HighlightStyle
 import io.github.neoruaa.glasmio.glass.render.shadow.Shadow
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangularShape
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
@@ -1002,7 +1002,7 @@ internal fun Modifier.navigationGlassBackgroundResolved(
 fun GlassSurface(
     modifier: Modifier = Modifier,
     backdrop: Backdrop = LocalGlassBackdrop.current,
-    shape: Shape = ContinuousRoundedRectangle(LocalGlassDimensions.current.regularCornerRadius),
+    shape: Shape = RoundedRectangle(LocalGlassDimensions.current.regularCornerRadius),
     style: GlassSurfaceStyle = LocalGlassSurfaceStyle.current,
     navigationSurfaceColor: Color? = null,
     navigationSurfaceAlphaMultiplier: Float = 1.25f,
@@ -1032,6 +1032,7 @@ fun GlassSurface(
     observeChildPress: Boolean = false,
     pressInteraction: InteractiveHighlight? = null,
     backdropSamplingScale: Float? = null,
+    drawMaterial: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalGlassColors.current
@@ -1212,7 +1213,9 @@ fun GlassSurface(
             frostRadius = frostRadius,
         )
     } else null
-    val glassModifier = if (sharesToolbarSurface) {
+    val glassModifier = if (!drawMaterial) {
+        Modifier.graphicsLayer(dragScaleLayerBlock)
+    } else if (sharesToolbarSurface) {
         Modifier.graphicsLayer { toolbarMember?.applyPressTransform(this) }
     } else if (sharesContactSurface) {
         Modifier.graphicsLayer(dragScaleLayerBlock).clip(shape)

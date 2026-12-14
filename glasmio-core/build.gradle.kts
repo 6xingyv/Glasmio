@@ -9,5 +9,5 @@ dependencies {
     api("androidx.compose.foundation:foundation:1.12.1")
     api("androidx.compose.material3:material3:1.4.0")
     testImplementation("junit:junit:4.13.2")
-    api("io.github.kyant0:capsule:2.1.3")
+    api("io.github.kyant0:shapes:1.2.1")
 }

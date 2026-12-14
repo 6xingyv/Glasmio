@@ -69,7 +69,7 @@ import io.github.neoruaa.glasmio.glass.LocalToolbarActionSeparation
 import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
 import io.github.neoruaa.glasmio.glass.NavigationGlassUnionShape
 import io.github.neoruaa.glasmio.glass.render.Backdrop
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.Capsule
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -270,7 +270,7 @@ private fun reactionMaterialShape(geometry: ReactionGeometry, bridges: ReactionB
         geometry.smoothness.dp.toPx().coerceAtLeast(0f), pillHeight.dp.toPx())
 }
 
-private val ReactionPillShape = ContinuousRoundedRectangle(50)
+private val ReactionPillShape = Capsule()
 
 private data class ReactionBalloonShape(val geometry: ReactionGeometry, val bridges: ReactionBridgeBuilder) : Shape {
     private var cachedDensity = Float.NaN

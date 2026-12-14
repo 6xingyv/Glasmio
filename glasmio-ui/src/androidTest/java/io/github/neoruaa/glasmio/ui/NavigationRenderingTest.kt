@@ -119,7 +119,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Popup
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.Capsule
+import com.kyant.shapes.RoundedRectangle
+import com.kyant.shapes.UnevenRoundedRectangle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.GlassColors
@@ -2628,7 +2630,7 @@ half4 main(half4 src, half4 dst) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             NavigationGlassMaterial.entries.forEach { material ->
                                 GlassSurface(Modifier.size(240.dp, 56.dp).testTag(material.name),
-                                    shape = ContinuousRoundedRectangle(28.dp), material = material,
+                                    shape = RoundedRectangle(28.dp), material = material,
                                     backdrop = backdrop) { }
                             }
                             GlasmioButton({}, Modifier.width(240.dp).testTag("blue"),
@@ -3678,8 +3680,8 @@ half4 main(half4 src, half4 dst) {
                             GlasmioSheetSurface(
                                 modifier = Modifier.align(Alignment.Center).size(300.dp, 340.dp),
                                 backdrop = backdrop,
-                                shape = if (radius != null) ContinuousRoundedRectangle(radius.dp)
-                                    else ContinuousRoundedRectangle(topStart = 38.dp, topEnd = 30.dp,
+                                shape = if (radius != null) RoundedRectangle(radius.dp)
+                                    else UnevenRoundedRectangle(topStart = 38.dp, topEnd = 30.dp,
                                         bottomStart = 20.dp, bottomEnd = 12.dp),
                                 interactive = false,
                                 applyDragScale = false,
@@ -4399,7 +4401,7 @@ half4 main(half4 src, half4 dst) {
                     .onGloballyPositioned { hostOrigin = it.localToScreen(Offset.Zero) }
                     .drawWithContent {
                         drawContent()
-                        if (reference.value) shadow.draw(this, ContinuousRoundedRectangle(22.dp), sourceLocal)
+                        if (reference.value) shadow.draw(this, RoundedRectangle(22.dp), sourceLocal)
                     }, contentAlignment = Alignment.Center) {
                     if (!reference.value) GlasmioContextMenu(
                         visible = true, compact = true, menuWidth = 160.dp, heightOverride = 100.dp,
@@ -5379,7 +5381,7 @@ half4 main(half4 src, half4 dst) {
                     val visibleFace = androidx.compose.ui.graphics.Path().apply { addOval(bounds.deflate(12.dp.toPx())) }
                     fringe = Offset(bounds.left + 8.dp.toPx(), bounds.center.y)
                     interior = Offset(bounds.left + 18.dp.toPx(), bounds.center.y)
-                    shadow.draw(this, ContinuousRoundedRectangle(36.dp), bounds, 1f, field = null,
+                    shadow.draw(this, RoundedRectangle(36.dp), bounds, 1f, field = null,
                         cutout = visibleFace.takeIf { useVisibleContour.value })
                 })
         }

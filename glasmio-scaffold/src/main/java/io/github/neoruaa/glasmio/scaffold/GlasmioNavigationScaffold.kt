@@ -33,6 +33,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.conditionalLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
@@ -313,6 +314,7 @@ fun GlasmioNavigationScaffold(
     /** Natural width of the top navigation surface, used to decide when actions must fold. */
     topBarPreferredWidth: Dp? = null,
     contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
+    headerBackdrop: Backdrop = contentBackdrop,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val backdrop = contentBackdrop
@@ -328,7 +330,7 @@ fun GlasmioNavigationScaffold(
             GlasmioNavigationHeaderOverlay(
                 motion = motion,
                 header = header,
-                backdrop = backdrop,
+                backdrop = headerBackdrop,
                 titles = titles,
                 headerTop = headerTop,
                 topBar = topBar,
@@ -344,7 +346,7 @@ fun GlasmioNavigationScaffold(
 private fun BoxScope.GlasmioNavigationHeaderOverlay(
     motion: GlasmioHeaderMotion,
     header: @Composable (entryKey: Any) -> GlasmioHeaderSpec,
-    backdrop: LayerBackdrop,
+    backdrop: Backdrop,
     titles: PageTitleRegistry,
     headerTop: Dp,
     topBar: (@Composable (availableWidth: Dp) -> Unit)?,
@@ -548,6 +550,7 @@ fun GlasmioPageBody(
     backgroundBrush: androidx.compose.ui.graphics.Brush? = null,
     backdrop: LayerBackdrop? = null,
     background: (@Composable BoxScope.() -> Unit)? = null,
+    captureFullBackdrop: Boolean = backdrop != null,
     content: @Composable BoxScope.(PaddingValues) -> Unit,
 ) {
     val appearance = LocalGlassAppearance.current
@@ -557,9 +560,8 @@ fun GlasmioPageBody(
         derivedStateOf { topBarBlurProgress().coerceIn(0f, 1f) > 0f }
     }
     val pageBackdrop = backdrop ?: rememberLayerBackdrop()
-    // Only the page-owned capture is private to the scroll-edge blur; cap its height to the blur band + support.
-    val captureEnabled = backdrop != null || (appearance.usesBackdrop && blurActive)
-    val maxCaptureHeight = if (backdrop == null) headerHeight + 34.dp + 32.dp else Dp.Unspecified
+    val captureEnabled = captureFullBackdrop || (appearance.usesBackdrop && blurActive)
+    val maxCaptureHeight = if (captureFullBackdrop) Dp.Unspecified else headerHeight + 34.dp + 32.dp
     val solidFadeBackground = if (backgroundBrush == null && background == null && backgroundColor.alpha == 1f) {
         backgroundColor
     } else androidx.compose.ui.graphics.Color.Unspecified

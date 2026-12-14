@@ -98,7 +98,7 @@ import androidx.navigation3.ui.NavDisplayTransitionEffects
 import io.github.neoruaa.glasmio.scaffold.navigation.iosTransitionSpec
 import io.github.neoruaa.glasmio.scaffold.navigation.iosPopTransitionSpec
 import io.github.neoruaa.glasmio.scaffold.navigation.iosPredictivePopTransitionSpec
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
 import io.github.neoruaa.glasmio.glass.render.isRuntimeShaderSupported
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.LocalGlassAdaptiveLuminanceRange
@@ -980,13 +980,13 @@ private fun CatalogMaterialPreview(onOpen: () -> Unit) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     GlasmioBackdropHost(
         modifier = Modifier.fillMaxWidth().height(172.dp * fontScale)
-            .clip(ContinuousRoundedRectangle(28.dp)).testTag("catalog-materials-preview"),
+            .clip(RoundedRectangle(28.dp)).testTag("catalog-materials-preview"),
         sampledContent = { SampleWallpaper() },
         overlayContent = {
             GlassSurface(
                 modifier = Modifier.align(Alignment.Center).padding(18.dp).fillMaxWidth(),
                 material = NavigationGlassMaterial.RegularMedium,
-                shape = ContinuousRoundedRectangle(24.dp),
+                shape = RoundedRectangle(24.dp),
                 onClick = onOpen,
             ) {
                 Row(Modifier.fillMaxWidth().padding(22.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1029,7 +1029,7 @@ private fun MaterialsDemo(layout: SamplePageLayout, onOpen: (String) -> Unit) {
         items(NavigationGlassMaterial.entries, key = { it.name }) { material ->
             GlassSurface(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 148.dp),
-                shape = ContinuousRoundedRectangle(32.dp),
+                shape = RoundedRectangle(32.dp),
                 material = material,
                 onClick = {},
             ) {
@@ -1190,7 +1190,7 @@ private fun AdaptiveGlassDemo(bottomPadding: Dp) {
                         }
                     }
                 },
-            shape = ContinuousRoundedRectangle(32.dp),
+            shape = RoundedRectangle(32.dp),
             material = NavigationGlassMaterial.RegularMedium,
         ) {}
         }
@@ -1509,7 +1509,7 @@ private fun ListDemo(bottomPadding: Dp) {
                                 detail = "Detail",
                                 leading = {
                                     Box(
-                                        Modifier.size(30.dp).clip(ContinuousRoundedRectangle(7.dp)).background(colors.accent),
+                                        Modifier.size(30.dp).clip(RoundedRectangle(7.dp)).background(colors.accent),
                                         contentAlignment = Alignment.Center,
                                     ) { SfIcon("house.fill", null, size = 17.dp, tint = Color.White) }
                                 },

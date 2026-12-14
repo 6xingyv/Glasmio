@@ -7,6 +7,7 @@ package io.github.neoruaa.glasmio.glass
 
 import androidx.annotation.RequiresApi
 import io.github.neoruaa.glasmio.glass.render.isRuntimeShaderSupported
+import io.github.neoruaa.glasmio.glass.render.internal.traceGlasmioRender
 import io.github.neoruaa.glasmio.glass.render.internal.withFullHardwareBacking
 import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.icons.*
@@ -476,6 +477,10 @@ class GlassMorphRenderer(
                 ceil(viewport.width * renderScale).toInt(),
                 ceil(viewport.height * renderScale).toInt(),
             )
+            traceGlasmioRender({
+                "Glasmio.Morph.capture ${bufferSize.width}x${bufferSize.height} scale=$renderScale" +
+                    " viewport=$viewportChanged backdrop=$backdropChanged source=$sourceChanged"
+            }) {}
             // The source display list contains the entire page. Its logical size alone
             // does not clip that list: bound both offscreen passes to the capture band.
             source.clip = true

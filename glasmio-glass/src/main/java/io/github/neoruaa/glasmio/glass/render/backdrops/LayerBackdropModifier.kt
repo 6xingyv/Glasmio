@@ -120,6 +120,7 @@ private class LayerBackdropNode(
 
     private var registeredLayer: GraphicsLayer? = null
     private var contentLayer: GraphicsLayer? = null
+    private var clipsCapture = false
 
     fun updateBackdrop(value: LayerBackdrop) {
         if (backdrop === value) return
@@ -139,6 +140,10 @@ private class LayerBackdropNode(
 
     private fun unregisterCapture() {
         val layer = registeredLayer ?: return
+        if (clipsCapture) {
+            layer.clip = false
+            clipsCapture = false
+        }
         registeredLayer = null
         val owners = CaptureOwners[layer] ?: return
         owners.remove(this)
@@ -156,7 +161,12 @@ private class LayerBackdropNode(
             return
         }
         val layer = backdrop.graphicsLayer
-        if (maxCaptureHeight.value.isFinite()) {
+        val capsHeight = maxCaptureHeight.value.isFinite()
+        if (!capsHeight && clipsCapture) {
+            layer.clip = false
+            clipsCapture = false
+        }
+        if (capsHeight) {
             val full = size.toIntSize()
             val canReuse = reuseContent && backdrop.recordsContent && CaptureOwners[layer]?.size == 1
             if (canReuse && full.width > 0 && full.height > 0) {
@@ -169,6 +179,7 @@ private class LayerBackdropNode(
                 val maxHeightPx = ceil(maxCaptureHeight.toPx()).toInt().coerceAtLeast(1)
                 val captureSize = IntSize(full.width, minOf(full.height, maxHeightPx))
                 layer.clip = true
+                clipsCapture = true
                 recordLayer(this@LayerBackdropNode, layer, captureSize) {
                     clipRect(0f, 0f, captureSize.width.toFloat(), captureSize.height.toFloat()) {
                         drawLayer(cached)
@@ -180,6 +191,7 @@ private class LayerBackdropNode(
                     val maxHeightPx = ceil(maxCaptureHeight.toPx()).toInt().coerceAtLeast(1)
                     val captureSize = IntSize(full.width, minOf(full.height, maxHeightPx))
                     layer.clip = true
+                    clipsCapture = true
                     recordLayer(this@LayerBackdropNode, layer, captureSize) {
                         clipRect(0f, 0f, captureSize.width.toFloat(), captureSize.height.toFloat()) {
                             backdrop.onDraw(this@draw)

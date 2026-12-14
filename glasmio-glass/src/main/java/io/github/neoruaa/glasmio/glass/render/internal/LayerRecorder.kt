@@ -9,12 +9,23 @@
 
 package io.github.neoruaa.glasmio.glass.render.internal
 
+import android.os.Trace
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toIntSize
+
+internal inline fun <T> traceGlasmioRender(label: () -> String, block: () -> T): T {
+    if (!Trace.isEnabled()) return block()
+    Trace.beginSection(label())
+    return try {
+        block()
+    } finally {
+        Trace.endSection()
+    }
+}
 
 internal fun DrawScope.recordLayer(
     node: DelegatableNode,
@@ -23,13 +34,15 @@ internal fun DrawScope.recordLayer(
     block: DrawScope.() -> Unit
 ) {
     val density = node.requireDensity()
-    layer.record(size) {
-        val prevDensity = drawContext.density
-        drawContext.density = density
-        try {
-            this.block()
-        } finally {
-            drawContext.density = prevDensity
+    traceGlasmioRender({ "Glasmio.Layer.record ${size.width}x${size.height} #${System.identityHashCode(layer)}" }) {
+        layer.record(size) {
+            val prevDensity = drawContext.density
+            drawContext.density = density
+            try {
+                this.block()
+            } finally {
+                drawContext.density = prevDensity
+            }
         }
     }
 }

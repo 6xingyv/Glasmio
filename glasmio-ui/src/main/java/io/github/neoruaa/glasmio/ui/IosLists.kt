@@ -238,6 +238,7 @@ fun GlasmioListRow(
     showDisclosure: Boolean = onClick != null && trailing == null,
     titleColor: Color = Color.Unspecified,
     titleAlignment: TextAlign = TextAlign.Start,
+    multilineSubtitle: Boolean = false,
 ) {
     val colors = LocalGlassColors.current
     val subtitleContent: (@Composable () -> Unit)? = subtitle?.let { text ->
@@ -247,7 +248,7 @@ fun GlasmioListRow(
                 style = IosTypography.subheadline,
                 color = colors.secondaryContent,
                 role = IosSheetTextRole.Secondary,
-                maxLines = 1,
+                maxLines = if (multilineSubtitle) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -267,6 +268,7 @@ fun GlasmioListRow(
         },
         modifier = modifier,
         subtitleContent = subtitleContent,
+        multilineSubtitle = multilineSubtitle,
         detail = detail,
         systemName = systemName,
         leading = leading,
@@ -292,13 +294,15 @@ fun GlasmioListRow(
     showTopSeparator: Boolean = true,
     enabled: Boolean = true,
     showDisclosure: Boolean = onClick != null && trailing == null,
+    multilineSubtitle: Boolean = false,
 ) {
     val colors = LocalGlassColors.current
+    val wrap = multilineSubtitle && subtitleContent != null
     val inSheet = LocalIosSheetMaterialContext.current != null
     Row(
         modifier
             .fillMaxWidth()
-            .height(if (subtitleContent == null) 52.dp else 68.dp)
+            .then(if (wrap) Modifier.heightIn(min = 68.dp) else Modifier.height(if (subtitleContent == null) 52.dp else 68.dp))
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier)
             .padding(horizontal = if (inSheet) 20.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -312,8 +316,10 @@ fun GlasmioListRow(
             Spacer(Modifier.width(12.dp))
         }
         Row(
-            Modifier.weight(1f).fillMaxHeight()
+            Modifier.weight(1f)
+                .then(if (wrap) Modifier.heightIn(min = 68.dp) else Modifier.fillMaxHeight())
                 .glasmioGroupedListSeparator(colors.separator, visible = showTopSeparator)
+                .then(if (wrap) Modifier.padding(vertical = 10.dp) else Modifier)
                 .alpha(if (enabled) 1f else 0.4f),
             verticalAlignment = Alignment.CenterVertically,
         ) {

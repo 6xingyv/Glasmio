@@ -88,7 +88,8 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.conditionalLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.drawDirectBackdrop
 import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.RoundedRectangle
+import com.kyant.shapes.UnevenRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.glasmioSafeDrawing
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -430,8 +431,8 @@ fun GlasmioBottomSheet(
                 }
                 val systemInsets = view.rootWindowInsets
                 val shapeState = remember(frame, systemInsets, density, layoutDirection, fullScreen, floating, compactEdge) {
-                    val floatingShape = ContinuousRoundedRectangle(32.dp)
-                    val compactEdgeShape = ContinuousRoundedRectangle(topStart = 38.dp, topEnd = 38.dp)
+                    val floatingShape = RoundedRectangle(32.dp)
+                    val compactEdgeShape = UnevenRoundedRectangle(topStart = 38.dp, topEnd = 38.dp)
                     val minimumBottom = with(density) { 20.dp.toPx() }
                     val leftRadius = systemInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
                     val rightRadius = systemInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
@@ -447,7 +448,7 @@ fun GlasmioBottomSheet(
                                 val key = -(halfPx.toLong() + 1L)
                                 if (key != cachedKey) {
                                     cachedKey = key
-                                    cachedShape = ContinuousRoundedRectangle(with(density) { (halfPx * 0.5f).toDp() })
+                                    cachedShape = RoundedRectangle(with(density) { (halfPx * 0.5f).toDp() })
                                 }
                                 cachedShape
                             }
@@ -462,7 +463,7 @@ fun GlasmioBottomSheet(
                                     cachedShape = with(density) {
                                         val left = (leftHalfPx * 0.5f).toDp()
                                         val right = (rightHalfPx * 0.5f).toDp()
-                                        ContinuousRoundedRectangle(
+                                        UnevenRoundedRectangle(
                                             topStart = 38.dp, topEnd = 38.dp,
                                             bottomStart = if (isLtr) left else right,
                                             bottomEnd = if (isLtr) right else left,
