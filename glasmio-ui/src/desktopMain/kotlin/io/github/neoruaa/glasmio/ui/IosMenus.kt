@@ -1554,4 +1554,3 @@ internal fun menuContentHeight(
     separatorHeight: androidx.compose.ui.unit.Dp = MenuSeparatorHeight,
 ): androidx.compose.ui.unit.Dp =
     20.dp + rowHeights.fold(0.dp) { total, height -> total + height } + separatorHeight * separatorCount
-
