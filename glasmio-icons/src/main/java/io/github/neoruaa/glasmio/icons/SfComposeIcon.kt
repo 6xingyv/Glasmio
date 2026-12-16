@@ -66,12 +66,14 @@ internal fun rememberSfComposeGlyph(
         else -> return null // Let the host font apply arbitrary OpenType combinations verbatim.
     }
     val context = LocalContext.current
-    val assets = remember(context.assets) { GlasmioSfComposeAssets.get(context) }
+    val privateCatalog = name.startsWith("private:")
+    val rawName = name.removePrefix("private:")
+    val assets = remember(context.assets, privateCatalog) { GlasmioSfComposeAssets.get(context, privateCatalog) }
     val configuration = rememberSymbolResourceConfiguration()
     val requestWeight = if (keepPreviousWeight) FontWeight.Normal else weight
     val request = remember(assets, name, requestWeight, scale, configuration) {
         // SfIcon mirrors only when its caller requests it. Keep that transform outside the painter.
-        SymbolRequest(assets, name, requestWeight.weight, scale, configuration.copy(rightToLeft = false))
+        SymbolRequest(assets, rawName, requestWeight.weight, scale, configuration.copy(rightToLeft = false))
     }
     var glyph by remember(request) { mutableStateOf(recentGlyphs.get(request)?.get()) }
     val currentWeight = rememberUpdatedState(weight.weight)

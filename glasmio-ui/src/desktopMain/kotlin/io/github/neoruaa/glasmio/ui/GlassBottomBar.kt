@@ -263,7 +263,8 @@ private fun <T> hasNativeShortTabs(items: List<GlasmioTabItem<T>>): Boolean {
                     softWrap = false,
                     maxLines = 1,
                 ).multiParagraph.intrinsics.maxIntrinsicWidth
-                val glyph = String(Character.toChars(item.symbol.codePoint))
+                if (item.symbol.codePoint < 0) return@all false
+            val glyph = String(Character.toChars(item.symbol.codePoint))
                 // The advance retains the symbol's side bearings, unlike its visible ink bounds.
                 maxOf(titleWidth, symbolFont.measureTextWidth(glyph)) <= maximumIntrinsicWidth
             }

@@ -12,7 +12,12 @@ val symbolData = configurations.create("symbolData") {
     isCanBeConsumed = false
     isTransitive = false
 }
+val privateSymbolData = configurations.create("privateSymbolData") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
 dependencies {
+    add(privateSymbolData.name, "io.github.nevodev:sfcompose-catalog-private:$sfComposeVersion:build-data@zip")
     api(platform("androidx.compose:compose-bom:2026.09.00"))
     api("androidx.compose.ui:ui")
     api("androidx.compose.foundation:foundation:1.12.1")
@@ -43,6 +48,9 @@ abstract class PackageSfComposeAssets @Inject constructor(
     @get:Input val selected: Boolean get() = !sourceRoots.isEmpty
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
     val sources get() = sourceRoots.asFileTree.matching { include("**/*.kt", "**/*.java", "**/*.xml") }
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
+    abstract val privateCatalog: ConfigurableFileCollection
+    @get:Input abstract val privateKeep: ListProperty<String>
     @get:Input abstract val keep: ListProperty<String>
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
@@ -54,7 +62,10 @@ abstract class PackageSfComposeAssets @Inject constructor(
             "--font-catalog", fontCatalog.get().asFile.absolutePath,
             "--output", outputDirectory.get().asFile.absolutePath,
         ) + sourceRoots.files.flatMap { listOf("--source", it.absolutePath) } +
-            keep.get().flatMap { listOf("--keep", it) }
+            keep.get().flatMap { listOf("--keep", it) } +
+            if (privateKeep.get().isEmpty()) emptyList() else
+                listOf("--private-catalog", privateCatalog.singleFile.absolutePath) +
+                    privateKeep.get().flatMap { listOf("--private-keep", it) }
         execOperations.exec { commandLine(args) }
     }
 }
@@ -90,6 +101,11 @@ fun registerSymbolAssets(name: String, selectedRoots: List<File>) =
             sourceRoots.from(componentSources, selectedRoots)
         }
         keep.set(retainedSymbols)
+        // Bell uses just the private Home and Home.Fill geometry, never the private AAR.
+        if (bellSources.isNotEmpty()) {
+            privateCatalog.from(privateSymbolData)
+            privateKeep.set(listOf("home", "home.fill"))
+        } else privateKeep.set(emptyList())
         outputDirectory.set(layout.buildDirectory.dir("generated/sfcompose/$name/assets"))
     }
 

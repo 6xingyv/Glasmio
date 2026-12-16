@@ -28,6 +28,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.geometry.Rect
 import org.jetbrains.skia.Font
 import org.jetbrains.skia.FontFeature
 import org.jetbrains.skia.FontVariation
@@ -43,6 +46,9 @@ enum class SfSymbol(
     val codePoint: Int,
     val autoMirrored: Boolean = false,
 ) {
+    // Catalog-only symbols: not public font code points.
+    PrivateHome("private:home", -1),
+    PrivateHomeFilled("private:home.fill", -1),
     House("house", 0x10039E),
     HouseFilled("house.fill", 0x10039F),
     MusicHouse("music.house", 0x1004BC),
@@ -115,7 +121,7 @@ fun SfIcon(
     inkHeight: Dp? = null,
 ) {
     SfIconContent(
-        symbol.systemName, symbol.codePoint, contentDescription,
+        symbol.systemName, symbol.codePoint.takeIf { it >= 0 }, contentDescription,
         Modifier.offset(x = -LocalOptionTrailingIconInset.current).then(modifier), tint, size, fontSize,
         weight, mirrored && symbol.autoMirrored, fontFeatureSettings, fitGlyphToBounds, inkHeight,
     )
@@ -204,6 +210,38 @@ private fun SfIconContent(
     val slotSize = with(density) { size.toPx() }
     val requestedInkHeight = with(density) { inkHeight?.toPx() }
     val fitToSlot = fitGlyphToBounds && !toolbar
+    val packed = rememberPackedSfComposeGlyph(systemName, iconWeight, features)
+    if (packed != null) {
+        val bounds = packed.bounds
+        val emSize = requestedInkHeight?.takeIf { it.isFinite() && it > 0f }
+            ?.let { it * packed.upm / bounds.height } ?: requestedSize
+        val naturalScale = emSize / packed.upm
+        val scale = if (fitToSlot) minOf(naturalScale, slotSize * .88f / maxOf(bounds.width, bounds.height))
+            else naturalScale
+        Canvas(modifier.size(size).clearAndSetSemantics {
+            if (contentDescription != null) this.contentDescription = contentDescription
+        }.then(if (mirrorInLayout) Modifier.scale(-1f, 1f) else Modifier)) {
+            val x = symbolInkCenterX(bounds.width * scale, alignInkToStart)
+            val y = center.y
+            val isolate = packed.layers.any { it.clears || it.opacity < 1f } || tint.alpha < 1f
+            if (isolate) drawContext.canvas.saveLayer(Rect(0f, 0f, this.size.width, this.size.height),
+                Paint().apply { alpha = tint.alpha })
+            try {
+                withTransform({
+                    translate(x - bounds.center.x * scale, y - bounds.center.y * scale)
+                    scale(scale, scale, androidx.compose.ui.geometry.Offset.Zero)
+                }) {
+                    for (layer in packed.layers) {
+                        if (layer.clears) drawPath(layer.path, Color.White, blendMode = BlendMode.DstOut)
+                        if (layer.opacity > 0f) drawPath(layer.path, tint.copy(alpha = layer.opacity))
+                    }
+                }
+            } finally {
+                if (isolate) drawContext.canvas.restore()
+            }
+        }
+        return
+    }
     val baseTypeface = LocalGlasmioSymbolTypeface.current
     val outline = remember(baseTypeface, codePoint, iconWeight, requestedSize, features) {
         if (baseTypeface == null || codePoint == null) null

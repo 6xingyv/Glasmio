@@ -84,7 +84,7 @@ object MaterialGlasmioIconResolver : GlasmioIconResolver {
         systemName.startsWith("arrow.clockwise") || systemName.startsWith("arrow.triangle") -> Icons.Default.Refresh
         systemName.startsWith("arrow.counterclockwise") -> Icons.Default.Replay
         systemName.startsWith("magnifyingglass") -> Icons.Default.Search
-        systemName.startsWith("house") -> Icons.Default.Home
+        systemName.startsWith("house") || systemName.startsWith("private:home") -> Icons.Default.Home
         systemName.startsWith("gear") -> Icons.Default.Settings
         systemName.startsWith("heart") -> Icons.Default.Favorite
         systemName.startsWith("star") -> Icons.Default.Star

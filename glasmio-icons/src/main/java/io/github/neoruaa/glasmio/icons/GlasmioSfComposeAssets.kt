@@ -11,11 +11,11 @@ import java.io.InputStream
 import java.util.zip.GZIPInputStream
 
 /** Shares SFCompose's decoded symbol cache across all Glasmio controls in the application. */
-internal class GlasmioSfComposeAssets private constructor(private val assets: AssetManager) {
+internal class GlasmioSfComposeAssets private constructor(private val assets: AssetManager, private val directory: String) {
     private data class Slice(val shard: Int, val offset: Int, val length: Int)
 
     private val slices by lazy {
-        assets.open("$DIRECTORY/index.sfc").use { stream ->
+        assets.open("$directory/index.sfc").use { stream ->
             GZIPInputStream(stream).bufferedReader().use { reader ->
                 check(reader.readLine() == "GSFC1") { "Unsupported Glasmio SFCompose asset index" }
                 buildMap {
@@ -34,7 +34,7 @@ internal class GlasmioSfComposeAssets private constructor(private val assets: As
     private fun openPayload(path: String): InputStream {
         val slice = slices.getValue(path)
         val bytes = ByteArray(slice.length)
-        DataInputStream(assets.open("$DIRECTORY/${slice.shard}.sfc", AssetManager.ACCESS_RANDOM)).use { input ->
+        DataInputStream(assets.open("$directory/${slice.shard}.sfc", AssetManager.ACCESS_RANDOM)).use { input ->
             check(input.skipBytes(slice.offset) == slice.offset) { "Truncated SFCompose shard for $path" }
             input.readFully(bytes)
         }
@@ -42,7 +42,7 @@ internal class GlasmioSfComposeAssets private constructor(private val assets: As
     }
 
     private val names = lazy {
-        assets.open("$DIRECTORY/names.sfc").use { stream ->
+        assets.open("$directory/names.sfc").use { stream ->
             GZIPInputStream(stream).bufferedReader().useLines { lines ->
                 buildMap {
                     for (line in lines) {
@@ -61,10 +61,14 @@ internal class GlasmioSfComposeAssets private constructor(private val assets: As
 
     companion object {
         private const val DIRECTORY = "glasmio/sfcompose"
-        private var instance: GlasmioSfComposeAssets? = null
+        private val instances = mutableMapOf<Boolean, GlasmioSfComposeAssets>()
 
         @Synchronized
-        fun get(context: Context): GlasmioSfComposeAssets =
-            instance ?: GlasmioSfComposeAssets(context.applicationContext.assets).also { instance = it }
+        fun get(context: Context, privateCatalog: Boolean): GlasmioSfComposeAssets =
+            instances.getOrPut(privateCatalog) {
+                GlasmioSfComposeAssets(
+                    context.applicationContext.assets, if (privateCatalog) "$DIRECTORY-private" else DIRECTORY,
+                )
+            }
     }
 }

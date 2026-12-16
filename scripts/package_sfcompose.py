@@ -127,7 +127,11 @@ def package(args, directory):
     missing = set(args.keep) - names.keys() - codepoints.keys()
     if missing:
         raise ValueError('Unknown retained symbol names: ' + ', '.join(sorted(missing)))
-    if args.source:
+    if getattr(args, 'exact', False):
+        if requested_missing := set(args.keep) - canonical:
+            raise ValueError('Private symbol not in pinned catalog: ' + ', '.join(sorted(requested_missing)))
+        selected = sorted(set(args.keep))
+    elif args.source:
         used = source_names(args.source, args.font_catalog.resolve()) | set(args.keep)
         selected = sorted({names[name] for name in used if name in names})
     else:
@@ -196,6 +200,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--source', type=Path, action='append', default=[])
     parser.add_argument('--keep', action='append', default=[])
+    parser.add_argument('--private-catalog', type=Path)
+    parser.add_argument('--private-keep', action='append', default=[])
     args = parser.parse_args()
     if not args.font_catalog.is_file():
         parser.error(f'Font address catalog does not exist: {args.font_catalog}')
@@ -208,6 +214,20 @@ def main():
         if installed.exists():
             shutil.rmtree(installed)
         staging.rename(installed)
+        private = namespace / 'sfcompose-private'
+        if args.private_keep:
+            if not args.private_catalog:
+                parser.error('--private-catalog is required for --private-keep')
+            staged_private = Path(temporary) / 'sfcompose-private'
+            package(argparse.Namespace(
+                catalog=args.private_catalog, font_catalog=args.font_catalog,
+                source=[], keep=args.private_keep, exact=True
+            ), staged_private)
+            if private.exists():
+                shutil.rmtree(private)
+            staged_private.rename(private)
+        elif private.exists():
+            shutil.rmtree(private)
 
 
 if __name__ == '__main__':
