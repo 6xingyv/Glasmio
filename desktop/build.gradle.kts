@@ -71,6 +71,7 @@ subprojects {
         add("api", "org.jetbrains.compose.runtime:runtime:$composeVersion")
         add("implementation", "androidx.annotation:annotation:1.9.1")
         add("implementation", "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+        add("runtimeOnly", "org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
         add("testImplementation", "org.jetbrains.kotlin:kotlin-test-junit:2.4.21")
         add("testRuntimeOnly", desktopRuntime)
         if (sample) add("implementation", desktopRuntime)
