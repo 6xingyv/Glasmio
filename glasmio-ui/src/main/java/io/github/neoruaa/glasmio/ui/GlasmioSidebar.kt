@@ -28,11 +28,14 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
+import io.github.neoruaa.glasmio.glass.LocalControlLensBackdrop
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop
@@ -42,7 +45,6 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop
 import io.github.neoruaa.glasmio.glass.sidebarGlass
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
-import com.kyant.shapes.Capsule
 
 /** Changes when a sidebar transition invalidates transient toolbar press feedback. */
 val LocalGlasmioSidebarPressReset = staticCompositionLocalOf<Any?> { null }
@@ -63,7 +65,7 @@ internal fun Modifier.sidebarMaterialBackground(
         backdrop = backdrop,
         shape = shape,
         samplingScale = { _, _ -> .25f },
-        effects = { sidebarGlass(backdrop, colors.isDark) },
+        effects = { sidebarGlass(backdrop, colors.isDark, appearance.resolvedGlassDiffusion) },
     )
 }
 
@@ -87,7 +89,10 @@ fun GlasmioSidebar(
         Box(Modifier.matchParentSize().graphicsLayer { alpha = backgroundAlpha().coerceIn(0f, 1f) }
             .layerBackdrop(materialBackdrop, reuseContent = true).then(surface))
         GlasmioBackdropProvider(controlsBackdrop) {
-            CompositionLocalProvider(LocalGlasmioSidebarPressReset provides pressResetKey) {
+            CompositionLocalProvider(
+                LocalGlasmioSidebarPressReset provides pressResetKey,
+                LocalControlLensBackdrop provides materialBackdrop,
+            ) {
                 Box(Modifier.fillMaxSize()
                     .graphicsLayer { alpha = contentAlpha().coerceIn(0f, 1f) }
                     .drawWithContent {
@@ -156,11 +161,14 @@ fun GlasmioSidebarRow(
     contentIndent: Dp = 0.dp,
 ) {
     val colors = LocalGlassColors.current
-    Row(modifier.fillMaxWidth().heightIn(min = 44.dp).clip(Capsule())
+    val selection = if (onClick != null) {
+        Modifier.selectable(selected, interactionSource = null, indication = null, role = Role.Tab, onClick = onClick)
+    } else {
+        Modifier.semantics { this.selected = selected }
+    }
+    Row(modifier.fillMaxWidth().heightIn(min = 44.dp).clip(ConvexCapsule)
         .background(if (selected) colors.content.copy(alpha = .1f) else Color.Transparent)
-        .then(if (onClick == null) Modifier else Modifier.selectable(
-            selected, interactionSource = null, indication = null, role = Role.Tab, onClick = onClick,
-        ))
+        .then(selection)
         .padding(start = 10.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -169,7 +177,7 @@ fun GlasmioSidebarRow(
         Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) { leading() }
         Spacer(Modifier.width(4.dp))
         Text(title, style = IosTypography.body, color = colors.content, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(vertical = 11.dp))
         trailing()
     }
 }
@@ -208,11 +216,11 @@ fun GlasmioSidebarSearchField(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
-    Row(modifier.fillMaxWidth().padding(bottom = 20.dp).heightIn(min = 44.dp)
-        .clip(Capsule()).background(colors.segmentedControlBackground).padding(11.dp),
+    Row(modifier.fillMaxWidth().padding(bottom = 20.dp).height(LocalGlassDimensions.current.iconButtonSize)
+        .clip(ConvexCapsule).background(colors.segmentedControlBackground).padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SfIcon(SfSymbol.Search, null, size = 17.dp, tint = colors.secondaryContent)
+        SfIcon(SfSymbol.Search, null, size = 16.dp, tint = colors.secondaryContent)
         Spacer(Modifier.width(8.dp))
         BasicTextField(query, onQueryChange, Modifier.weight(1f),
             textStyle = IosTypography.body.copy(color = colors.content),

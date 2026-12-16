@@ -28,7 +28,6 @@ import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop
 import io.github.neoruaa.glasmio.glass.render.effects.blur
 import io.github.neoruaa.glasmio.glass.render.effects.runtimeShaderEffect
 import io.github.neoruaa.glasmio.glass.render.isRuntimeShaderSupported
-import io.github.neoruaa.glasmio.glass.render.internal.traceGlasmioRender
 
 private val ProgressiveBlurSamplingScale: (Size, Density) -> Float = { _, _ -> 0.5f }
 
@@ -280,7 +279,15 @@ fun Modifier.progressiveBlurBackdrop(
     active: Boolean,
     alpha: () -> Float,
     maxRadius: Dp = 10.dp,
-    bottomEdge: Boolean = false,
+): Modifier = progressiveBlurBackdrop(backdrop, active, alpha, maxRadius, bottomEdge = false)
+
+/** Reverses the vertical blur profile for a bottom bar when [bottomEdge] is true. */
+fun Modifier.progressiveBlurBackdrop(
+    backdrop: Backdrop,
+    active: Boolean,
+    alpha: () -> Float,
+    maxRadius: Dp = 10.dp,
+    bottomEdge: Boolean,
 ): Modifier = graphicsLayer {
     this.alpha = alpha().coerceIn(0f, 1f)
 }.drawPlainBackdrop(
@@ -435,17 +442,13 @@ private class ScrollEdgeContentFadeNode(
         }
         // Non-solid/wallpaper/glass background: single content pass inside offscreen saveLayer + DstIn mask.
         val nativeCanvas = drawContext.canvas.nativeCanvas
-        traceGlasmioRender({
-            "Glasmio.ScrollFade.Mask.record ${size.width.toInt()}x${size.height.toInt()} band=${maskHeight.toInt()}"
-        }) {
-            val save = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
-            try {
-                drawContent()
-                val extent = if (nativeCanvas.isHardwareAccelerated) Size(size.width, maskHeight) else size
-                drawRect(maskBrush(reveal, top, header, Color.Unspecified), size = extent, blendMode = BlendMode.DstIn)
-            } finally {
-                nativeCanvas.restoreToCount(save)
-            }
+        val save = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
+        try {
+            drawContent()
+            val extent = if (nativeCanvas.isHardwareAccelerated) Size(size.width, maskHeight) else size
+            drawRect(maskBrush(reveal, top, header, Color.Unspecified), size = extent, blendMode = BlendMode.DstIn)
+        } finally {
+            nativeCanvas.restoreToCount(save)
         }
     }
 }

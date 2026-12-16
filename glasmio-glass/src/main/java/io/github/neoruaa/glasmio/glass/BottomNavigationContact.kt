@@ -3,6 +3,8 @@ package io.github.neoruaa.glasmio.glass
 import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.icons.*
 
+import androidx.annotation.RestrictTo
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -11,8 +13,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.SnapshotMutationPolicy
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,7 +34,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isFinite
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -43,8 +46,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop
@@ -70,10 +71,55 @@ fun BottomNavigationContact(
     mergedProgress: State<Float>? = null,
     joinNearbyControls: Boolean = false,
     content: @Composable RowScope.() -> Unit,
+) = NavigationContactContainer(backdrop, modifier, mergedProgress, joinNearbyControls) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+/** Keeps adjacent toolbar controls in the same contact surface as they press and drag. */
+@Composable
+fun GlasmioToolbarContactRow(
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop = LocalGlassBackdrop.current,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) = GlasmioToolbarContactRow(modifier, backdrop, enabled, Arrangement.spacedBy(8.dp), content)
+
+/** Shares the toolbar contact material while preserving the caller's arrangement. */
+@RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+@Composable
+fun GlasmioToolbarContactRow(
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop = LocalGlassBackdrop.current,
+    enabled: Boolean = true,
+    horizontalArrangement: Arrangement.Horizontal,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val currentContent by rememberUpdatedState(content)
+    val currentArrangement by rememberUpdatedState(horizontalArrangement)
+    val row = remember {
+        movableContentOf<Modifier> { rowModifier ->
+            Row(rowModifier, horizontalArrangement = currentArrangement,
+                verticalAlignment = Alignment.CenterVertically, content = currentContent)
+        }
+    }
+    if (enabled) {
+        NavigationContactContainer(backdrop, modifier, mergedProgress = null) { row(Modifier) }
+    } else {
+        CompositionLocalProvider(LocalBottomControlContact provides null) { row(modifier) }
+    }
+}
+
+@Composable
+private fun NavigationContactContainer(
+    backdrop: Backdrop,
+    modifier: Modifier,
+    mergedProgress: State<Float>?,
+    joinNearbyControls: Boolean = false,
+    content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    val renderedSurface = remember { mutableStateOf<BottomContactSurface?>(null) }
-    val renderedLensSurface = remember { mutableStateOf<BottomContactSurface?>(null) }
+    val renderedSurface = remember { mutableStateOf<BottomContactSurface?>(null, ContactSurfacePolicy) }
+    val renderedLensSurface = remember { mutableStateOf<BottomContactSurface?>(null, ContactSurfacePolicy) }
     val renderedLensTransform = remember { mutableStateOf<BottomContactLensTransform?>(null) }
     val renderedLensPress = remember { mutableStateOf(0f) }
     val contact = remember(density) {
@@ -153,7 +199,8 @@ fun BottomNavigationContact(
                     .layout { measurable, constraints ->
                         // Publish one geometry snapshot for measurement, placement and every draw
                         // pass. Child layout callbacks may already describe the next morph frame.
-                        val surface = contact.surface.value
+                        val surface = contact.surface.value?.inCaptureSpace(
+                            constraints.maxWidth, constraints.maxHeight, 8.dp.roundToPx())
                         renderedSurface.value = surface
                         val bounds = surface?.bounds ?: Rect.Zero
                         val placeable = measurable.measure(Constraints.fixed(
@@ -213,7 +260,8 @@ fun BottomNavigationContact(
             Box(Modifier.matchParentSize().alpha(0f)) {
                 Box(Modifier.matchParentSize()
                     .layout { measurable, constraints ->
-                        val surface = contact.lensSurface.value
+                        val surface = contact.lensSurface.value?.inCaptureSpace(
+                            constraints.maxWidth, constraints.maxHeight, 8.dp.roundToPx())
                         renderedLensSurface.value = surface
                         renderedLensTransform.value = contact.lensTransform.value
                         renderedLensPress.value = contact.lensSourcePressProgress()
@@ -229,9 +277,7 @@ fun BottomNavigationContact(
             }
         }
         ProvideGlassMaterialContext(materialContext) {
-            CompositionLocalProvider(LocalBottomControlContact provides contact) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = content)
-            }
+            CompositionLocalProvider(LocalBottomControlContact provides contact, content = content)
         }
     }
 }
@@ -321,7 +367,25 @@ class BottomControlContactMember(
     private var bounds: Rect? by mutableStateOf(null)
 
     val connected: Boolean get() = contact.connected.value
-    val sharesSurface: Boolean get() = contact.ownsSurface(this)
+    val sharesSurface: Boolean get() = if (contact.joinNearbyControls)
+        this in contact.nearbyMembers.value else contact.hasSurface.value
+
+    internal var groupCapsules: (() -> List<LiquidContactCapsule>)? = null
+    internal var groupPressWashCapsule: (() -> LiquidContactCapsule?)? = null
+
+    internal fun pressWashCapsule(origin: Offset, transform: BottomContactLensTransform?): LiquidContactCapsule? {
+        val capsule = groupPressWashCapsule?.invoke() ?: return null
+        val groupOrigin = bounds?.topLeft ?: return null
+        val bounds = capsule.bounds.translate(groupOrigin)
+        return capsule.copy(bounds = (transform?.bounds(bounds) ?: bounds).translate(-origin))
+    }
+
+    internal fun surfaceCapsules(): List<LiquidContactCapsule> {
+        val origin = bounds?.topLeft ?: return emptyList()
+        if (!active.value()) return emptyList()
+        return groupCapsules?.invoke()?.map { it.copy(bounds = it.bounds.translate(origin)) }
+            ?: listOfNotNull(capsule())
+    }
 
     fun capsule(): LiquidContactCapsule? = if (!active.value()) null else bounds?.let {
         // A resizing source can advance before its global layout registration. Keep
@@ -363,22 +427,27 @@ class BottomControlContactMember(
 data class BottomContactSurface(
     val bounds: Rect,
     val shape: Shape,
-    internal val participants: List<BottomControlContactMember> = emptyList(),
-    internal val union: NavigationContactUnion? = null,
 )
 
-data class NavigationContactUnion internal constructor(
-    internal val capsules: List<LiquidContactCapsule>,
-    internal val smoothness: Float,
-) {
-    internal fun shape(): Shape? {
-        val field = NavigationNativeUnion.create(capsules, smoothness) ?: return null
-        val clip = object : Shape {
-            override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
-                Outline.Generic(field.path)
-        }
-        return NavigationGlassUnionShape(clip, capsules, smoothness, capsules.minOf { it.size.minDimension })
-    }
+internal object ContactSurfacePolicy : SnapshotMutationPolicy<BottomContactSurface?> {
+    override fun equivalent(a: BottomContactSurface?, b: BottomContactSurface?): Boolean =
+        a === b || (a == b && (a?.shape as? LiquidContactShape)?.nativeUnion ===
+            (b?.shape as? LiquidContactShape)?.nativeUnion)
+}
+
+internal fun BottomContactSurface.inCaptureSpace(width: Int, height: Int, outset: Int): BottomContactSurface {
+    val contour = shape as? LiquidContactShape ?: return this
+    if (contour.nativeUnion == null || width <= 0 || height <= 0) return this
+    val capture = Rect(
+        minOf(-outset.toFloat(), bounds.left),
+        minOf(-outset.toFloat(), bounds.top),
+        maxOf((width + outset).toFloat(), bounds.right),
+        maxOf((height + outset).toFloat(), bounds.bottom),
+    )
+    if (capture == bounds) return this
+    return BottomContactSurface(capture, contour.withOutlineTransform(
+        contour.outlineScale, contour.outlineTranslation + (bounds.topLeft - capture.topLeft),
+    ))
 }
 
 data class BottomContactLensTransform(val scale: Offset, val pivot: Offset) {
@@ -411,28 +480,39 @@ class BottomControlContact(
     internal var maximumRefractionHeight: Float = 0f
     internal var nativeSmoothness: Float? = null
     internal var mergedProgress: State<Float>? by mutableStateOf(null)
-    internal var joinNearbyControls: Boolean by mutableStateOf(false)
+    internal var joinNearbyControls by mutableStateOf(false)
     private var cachedFirst: LiquidContactCapsule? = null
     private var cachedSecond: LiquidContactCapsule? = null
+    private var cachedAdditional = emptyList<LiquidContactCapsule>()
     private var cachedRefractionBand = Float.NaN
     private var cachedNativeSmoothness: Float? = null
     private var cachedContactShape: LiquidContactShape? = null
     private var cachedSurface: BottomContactSurface? = null
-    private var cachedUnion: NavigationContactUnion? = null
-    private var cachedUnionParticipants: List<BottomControlContactMember>? = null
-    private var cachedUnionShape: Shape? = null
-    val capturesLensSource = derivedStateOf(structuralEqualityPolicy()) { members.any { it.needsLensSource() } }
 
+    // Bell's dock must not take material ownership of a detached button. Use whole
+    // toolbar groups as participants so their official contact capsules stay intact.
+    private fun selectParticipants(): List<BottomControlContactMember> {
+        if (!joinNearbyControls) return members.toList()
+        val boxes = members.map { member -> member.surfaceCapsules().map { it.bounds }.filter {
+            it.topLeft.isFinite && it.bottomRight.isFinite && !it.isEmpty
+        } }
+        val indices = nearbyContactIndices(boxes, contactDistance)
+        return indices.map { members[it] }
+    }
+
+    private val participants = derivedStateOf(structuralEqualityPolicy()) { selectParticipants() }
+    val capturesLensSource = derivedStateOf(structuralEqualityPolicy()) { participants.value.any { it.needsLensSource() } }
     val surface = derivedStateOf(referentialEqualityPolicy()) { createSurface() }
     // Composition selects a material owner; live geometry stays in layout and drawing.
-    internal fun ownsSurface(member: BottomControlContactMember): Boolean =
-        surface.value?.participants?.contains(member) == true
-    val connected = derivedStateOf(structuralEqualityPolicy()) {
-        val current = surface.value
-        current?.union != null || (current?.shape as? LiquidContactShape)?.isConnected == true
+    internal val hasSurface = derivedStateOf(structuralEqualityPolicy()) { surface.value != null }
+    internal val nearbyMembers = derivedStateOf(structuralEqualityPolicy()) {
+        if (hasSurface.value && joinNearbyControls) participants.value else emptyList()
     }
-    val lensTransform = derivedStateOf(structuralEqualityPolicy()) { members.firstNotNullOfOrNull { it.lensTransform() } }
-    val lensSurface = derivedStateOf {
+    val connected = derivedStateOf(structuralEqualityPolicy()) {
+        (surface.value?.shape as? LiquidContactShape)?.isConnected == true
+    }
+    val lensTransform = derivedStateOf(structuralEqualityPolicy()) { participants.value.firstNotNullOfOrNull { it.lensTransform() } }
+    val lensSurface = derivedStateOf(ContactSurfacePolicy) {
         val source = surface.value ?: return@derivedStateOf null
         val transform = lensTransform.value ?: return@derivedStateOf null
         val transformedBounds = transform.bounds(source.bounds)
@@ -440,91 +520,33 @@ class BottomControlContact(
             floor(transformedBounds.left), floor(transformedBounds.top),
             ceil(transformedBounds.right), ceil(transformedBounds.bottom),
         )
-        val translation = transformedBounds.topLeft - bounds.topLeft
-        val shape = when (val outline = source.shape) {
-            is LiquidContactShape -> outline.withOutlineTransform(transform.scale, translation)
-            else -> source.union?.let { union ->
-                val scale = transform.scale
-                fun map(point: Offset) = Offset(point.x * scale.x, point.y * scale.y) + translation
-                NavigationContactUnion(
-                    union.capsules.map { it.copy(bounds = Rect(map(it.bounds.topLeft), map(it.bounds.bottomRight))) },
-                    union.smoothness * minOf(scale.x, scale.y),
-                ).shape()
-            } ?: return@derivedStateOf null
-        }
-        BottomContactSurface(bounds, shape)
+        BottomContactSurface(bounds, (source.shape as LiquidContactShape).withOutlineTransform(
+            scale = transform.scale,
+            translation = transformedBounds.topLeft - bounds.topLeft,
+        ))
     }
 
     private fun createSurface(): BottomContactSurface? {
-        val measured = members.mapNotNull { member ->
-            member.capsule()?.takeIf {
-                it.size.width.isFinite() && it.size.height.isFinite() &&
-                    it.size.width > 0f && it.size.height > 0f && !it.bounds.isEmpty &&
-                    it.bounds.topLeft.isFinite && it.bounds.bottomRight.isFinite
-            }?.let { member to it }
-        }
-        val contacts = if (joinNearbyControls) {
-            fun near(a: Rect, b: Rect): Boolean {
-                val dx = maxOf(0f, a.left - b.right, b.left - a.right)
-                val dy = maxOf(0f, a.top - b.bottom, b.top - a.bottom)
-                return dx * dx + dy * dy <= contactDistance * contactDistance
-            }
-            val joined = mutableSetOf<Int>()
-            for (i in measured.indices) {
-                val j = (i + 1 until measured.size).firstOrNull { near(measured[i].second.bounds, measured[it].second.bounds) }
-                if (j != null) {
-                    joined.add(i)
-                    joined.add(j)
-                    break
-                }
-            }
-            if (joined.isEmpty()) return null
-            while (true) {
-                val next = measured.indices.firstOrNull { candidate ->
-                    candidate !in joined && joined.any { near(measured[candidate].second.bounds, measured[it].second.bounds) }
-                } ?: break
-                joined.add(next)
-            }
-            measured.filterIndexed { index, _ -> index in joined }.sortedBy { it.second.bounds.center.x }
-        } else measured
-        if (contacts.size !in 1..16) return null
-        val participants = contacts.map { it.first }
-        if (contacts.size > 2) {
-            if (!joinNearbyControls) return null
-            val capsules = contacts.map { it.second }
-            val bounds = Rect(floor(capsules.minOf { it.bounds.left }), floor(capsules.minOf { it.bounds.top }),
-                ceil(capsules.maxOf { it.bounds.right }), ceil(capsules.maxOf { it.bounds.bottom }))
-            val union = NavigationContactUnion(
-                capsules.map { it.copy(bounds = it.bounds.translate(-bounds.topLeft)) },
-                nativeSmoothness ?: contactDistance,
-            )
-            cachedSurface?.takeIf { it.bounds == bounds && it.union == union && it.participants == participants }?.let { return it }
-            val shape = if (cachedUnion == union && cachedUnionParticipants == participants) {
-                cachedUnionShape
-            } else {
-                null
-            } ?: union.shape()?.also {
-                cachedUnion = union
-                cachedUnionParticipants = participants
-                cachedUnionShape = it
-            } ?: return null
-            return BottomContactSurface(bounds, shape, participants, union).also { cachedSurface = it }
-        }
         val progress = mergedProgress?.value?.coerceIn(0f, 1f)
-        val firstCapsule = contacts.first().second
-        val secondCapsule = contacts.getOrNull(1)?.second
+        val capsules = participants.value.flatMap { it.surfaceCapsules() }.filter {
+            it.size.width.isFinite() && it.size.height.isFinite() && it.size.width > 0f && it.size.height > 0f &&
+                it.bounds.topLeft.isFinite && it.bounds.bottomRight.isFinite && !it.bounds.isEmpty
+        }
+        val firstCapsule = capsules.firstOrNull() ?: return null
+        val secondCapsule = capsules.getOrNull(1)
         // The merged source has one contour. Its auxiliary gains contact curvature
         // continuously in the same morph transaction, without a separate delay.
         val nativeSmoothness = this.nativeSmoothness?.let { if (secondCapsule == null) it else it * (progress ?: 1f) }
         if (secondCapsule == null && nativeSmoothness == null) return null
         val bounds = Rect(
-            floor(minOf(firstCapsule.bounds.left, secondCapsule?.bounds?.left ?: firstCapsule.bounds.left)),
-            floor(minOf(firstCapsule.bounds.top, secondCapsule?.bounds?.top ?: firstCapsule.bounds.top)),
-            ceil(maxOf(firstCapsule.bounds.right, secondCapsule?.bounds?.right ?: firstCapsule.bounds.right)),
-            ceil(maxOf(firstCapsule.bounds.bottom, secondCapsule?.bounds?.bottom ?: firstCapsule.bounds.bottom)),
+            floor(capsules.minOf { it.bounds.left }),
+            floor(capsules.minOf { it.bounds.top }),
+            ceil(capsules.maxOf { it.bounds.right }),
+            ceil(capsules.maxOf { it.bounds.bottom }),
         )
         val localFirst = firstCapsule.copy(bounds = firstCapsule.bounds.translate(-bounds.topLeft))
         val localSecond = secondCapsule?.copy(bounds = secondCapsule.bounds.translate(-bounds.topLeft))
+        val additional = capsules.drop(2).map { it.copy(bounds = it.bounds.translate(-bounds.topLeft)) }
         // Both material passes share the exact same native contour and refraction field.
         // Callback rebinding or a common translation must not regenerate that contour.
         val scale = lensTransform.value?.scale ?: Offset(1f, 1f)
@@ -532,26 +554,31 @@ class BottomControlContact(
         val band = maximumRefractionHeight / minimumScale
         val shape = cachedContactShape.takeIf {
             localFirst == cachedFirst && localSecond == cachedSecond && band == cachedRefractionBand &&
-                nativeSmoothness == cachedNativeSmoothness
+                nativeSmoothness == cachedNativeSmoothness && additional == cachedAdditional
         } ?: run {
             // Refraction support changes with lens scale, but the immutable zero contour
             // only depends on capsule geometry and smoothness. Retain its lazy path.
             val native = cachedContactShape?.nativeUnion?.takeIf {
-                localFirst == cachedFirst && localSecond == cachedSecond && nativeSmoothness == cachedNativeSmoothness
-            } ?: nativeSmoothness?.let { NavigationNativeUnion.create(localFirst, localSecond, it, allowOffAxisDrag = true) }
+                localFirst == cachedFirst && localSecond == cachedSecond && nativeSmoothness == cachedNativeSmoothness &&
+                    additional == cachedAdditional
+            } ?: nativeSmoothness?.let {
+                if (additional.isEmpty()) NavigationNativeUnion.create(localFirst, localSecond, it, allowOffAxisDrag = true)
+                else NavigationNativeUnion.create(listOf(localFirst, requireNotNull(localSecond)) + additional, it, allowOffAxisDrag = true)
+            }
             if (native != null) LiquidContactShape(native.first, native.second ?: native.first, native.smoothness)
                 .withNativeUnion(native)
-            else localSecond?.let { liquidContactShape(localFirst, it, contactDistance, includeDisconnected = true)
+            else localSecond?.takeIf { additional.isEmpty() }?.let { liquidContactShape(localFirst, it, contactDistance, includeDisconnected = true)
                 as? LiquidContactShape }
         }?.withRefractionField(refractionField, band)?.also {
             cachedFirst = localFirst
             cachedSecond = localSecond
+            cachedAdditional = additional
             cachedRefractionBand = band
             cachedNativeSmoothness = nativeSmoothness
             cachedContactShape = it
         } ?: return null
-        return cachedSurface?.takeIf { it.bounds == bounds && it.shape === shape && it.participants == participants }
-            ?: BottomContactSurface(bounds, shape, participants).also { cachedSurface = it }
+        return cachedSurface?.takeIf { it.bounds == bounds && it.shape === shape }
+            ?: BottomContactSurface(bounds, shape).also { cachedSurface = it }
     }
 
     fun bindSources(material: LayerBackdrop, neighbor: LayerBackdrop, recordingModifier: Modifier) {
@@ -579,17 +606,17 @@ class BottomControlContact(
         ) neighborOrigin = parent.localPositionOf(child, Offset.Zero)
     }
 
-    fun pressProgress(): Float = members.maxOfOrNull { it.materialPressProgress() } ?: 0f
+    fun pressProgress(): Float = participants.value.maxOfOrNull { it.materialPressProgress() } ?: 0f
 
     /** Layout coordinates exclude member press deformation and contact-bound expansion. */
     fun referenceCenter(): Offset = coordinates?.size?.let { Offset(it.width / 2f, it.height / 2f) } ?: Offset.Zero
 
-    fun lensSourcePressProgress(): Float = members.firstNotNullOfOrNull { it.lensSourcePressProgress() } ?: 0f
+    fun lensSourcePressProgress(): Float = participants.value.firstNotNullOfOrNull { it.lensSourcePressProgress() } ?: 0f
 
     fun lensContactDirection(member: BottomControlContactMember): Float {
-        if (!connected.value) return 0f
+        if (!connected.value || (joinNearbyControls && member !in participants.value)) return 0f
         val navigation = member.capsule()?.bounds ?: return 0f
-        val neighbor = members.asSequence().filter { it !== member }.mapNotNull { it.capsule()?.bounds }
+        val neighbor = participants.value.asSequence().filter { it !== member }.mapNotNull { it.capsule()?.bounds }
             .filter { minOf(it.bottom, navigation.bottom) > maxOf(it.top, navigation.top) }
             .minByOrNull { kotlin.math.abs(it.center.x - navigation.center.x) } ?: return 0f
         val direction = if (neighbor.center.x > navigation.center.x) 1f else -1f
@@ -599,7 +626,7 @@ class BottomControlContact(
     }
 
     internal fun sampledPressHighlight(origin: Offset, transform: BottomContactLensTransform? = null): SampledPressHighlight? {
-        val active = members.maxByOrNull { it.pressHighlight().glowProgress } ?: return null
+        val active = participants.value.maxByOrNull { it.pressHighlight().glowProgress } ?: return null
         val press = active.pressHighlight()
         val capsule = active.capsule() ?: return null
         val bounds = capsule.bounds
@@ -609,7 +636,8 @@ class BottomControlContact(
         val local = projectedPoint - projectedBounds.topLeft
         return SampledPressHighlight(press.copy(position = Offset(
             local.x / projectedBounds.width.coerceAtLeast(1f), local.y / projectedBounds.height.coerceAtLeast(1f))),
-            projectedBounds.translate(-origin), roundBounds = capsule.size.width == capsule.size.height)
+            projectedBounds.translate(-origin), roundBounds = capsule.size.width == capsule.size.height,
+            washCapsule = active.pressWashCapsule(origin, transform))
     }
 
     fun drawPressHighlight(
@@ -619,7 +647,7 @@ class BottomControlContact(
         transform: BottomContactLensTransform? = null,
         isDark: Boolean = false,
     ) {
-        val active = members.maxByOrNull { it.pressHighlight().glowProgress } ?: return
+        val active = participants.value.maxByOrNull { it.pressHighlight().glowProgress } ?: return
         val press = active.pressHighlight()
         val capsule = active.capsule() ?: return
         val bounds = capsule.bounds
@@ -628,11 +656,34 @@ class BottomControlContact(
         val position = (transform?.point(sourcePosition) ?: sourcePosition) - origin
         val localBounds = (transform?.bounds(bounds) ?: bounds).translate(-origin)
         val horizontalRadius = transform?.let { bounds.size.minDimension * .75f * it.scale.x }
-        // Keep the press wash and radial light on the full sampled outline. Its vertical
-        // radius follows the transformed source bounds; the horizontal radius follows scaleX.
+        // The wash can span the merged group while the radial light follows the pressed control.
         val renderer = if (transform == null) pressRenderer else lensPressRenderer
         renderer.draw(scope, press.glowProgress, position, sourceBounds = localBounds,
             horizontalRadius = horizontalRadius, isDark = isDark, dissipationProgress = press.dissipationProgress,
-            roundBounds = capsule.size.width == capsule.size.height)
+            roundBounds = capsule.size.width == capsule.size.height,
+            washCapsule = active.pressWashCapsule(origin, transform))
     }
+}
+
+/** First touching cluster in registration order, including all transitive neighbors. */
+internal fun nearbyContactIndices(boxes: List<List<Rect>>, distance: Float): List<Int> {
+    fun close(i: Int, j: Int): Boolean = boxes[i].any { a ->
+        boxes[j].any { b ->
+            val dx = maxOf(0f, a.left - b.right, b.left - a.right)
+            val dy = maxOf(0f, a.top - b.bottom, b.top - a.bottom)
+            dx * dx + dy * dy <= distance * distance
+        }
+    }
+    val joined = linkedSetOf<Int>()
+    for (i in boxes.indices) {
+        val j = (i + 1 until boxes.size).firstOrNull { close(i, it) } ?: continue
+        joined += i
+        joined += j
+        break
+    }
+    while (joined.isNotEmpty()) {
+        val next = boxes.indices.firstOrNull { i -> i !in joined && joined.any { close(i, it) } } ?: break
+        joined += next
+    }
+    return joined.sortedBy { index -> boxes[index].minOf { it.center.x } }
 }

@@ -95,9 +95,13 @@ fun LiquidMenuMorphSurface(
     val colors = context.colors
     val appearance = LocalGlassAppearance.current
     val standardSourceMaterial = remember(sourceHasGlassBackground, sourceMaterial, sourceMaterialPaint,
-        sourceMaterialEffect, context.darkFraction) {
+        sourceMaterialEffect, context.darkFraction, appearance.resolvedGlassDiffusion) {
         if (sourceHasGlassBackground && sourceMaterialPaint == null && sourceMaterialEffect == null)
-            GlassMaterialSource(NavigationMaterialRecipe.resolve(context.darkFraction, sourceMaterial)) else null
+            GlassMaterialSource(
+                NavigationMaterialRecipe.resolve(
+                    context.darkFraction, sourceMaterial, glassDiffusion = appearance.resolvedGlassDiffusion,
+                ),
+            ) else null
     }
     val source = rememberCrossWindowBackdrop(backdrop)
     val anchorBackdrop = sourceBackdrop?.let { rememberCrossWindowBackdrop(it) }
@@ -672,7 +676,11 @@ class LiquidMenuFieldTexture {
 }
 
 private val EmptyLiquidMenuField by lazy {
-    BitmapShader(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.RGBA_F16,
+        false, ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)).apply { setPremultiplied(false) }
+    BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+        if (isRuntimeShaderSupported()) setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+    }
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)

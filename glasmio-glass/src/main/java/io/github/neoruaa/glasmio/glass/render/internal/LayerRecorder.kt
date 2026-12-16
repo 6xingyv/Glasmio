@@ -26,6 +26,7 @@ internal inline fun <T> traceGlasmioRender(label: () -> String, block: () -> T):
         Trace.endSection()
     }
 }
+internal const val FilterOutputInset = 4
 
 internal fun DrawScope.recordLayer(
     node: DelegatableNode,
@@ -48,7 +49,7 @@ internal fun DrawScope.recordLayer(
 }
 
 /** HWUI records hardware layer snapshots in 64-pixel backing tiles. */
-internal fun IntSize.withFullHardwareBacking(): IntSize {
-    fun align(value: Int): Int = if (value in 1..Int.MAX_VALUE - 63) (value + 63) and -64 else value
+internal fun IntSize.withFullHardwareBacking(inset: Int = 0): IntSize {
+    fun align(value: Int): Int = if (value in 1..Int.MAX_VALUE - 63 - inset * 2) (value + inset * 2 + 63) and -64 else value
     return IntSize(align(width), align(height))
 }

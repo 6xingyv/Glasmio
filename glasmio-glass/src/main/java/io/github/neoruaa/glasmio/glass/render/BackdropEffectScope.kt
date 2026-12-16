@@ -19,7 +19,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Density
@@ -48,6 +47,7 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     open val supportsTwoRateNativeOpticalStage: Boolean get() = false
     internal open val supportsNativeControlLensConsumerSharing: Boolean get() = false
     internal open val supportsNativeControlLensPlaneStages: Boolean get() = false
+    internal open val outputInset: Int get() = 0
     // Keep this getter unmangled for renderer subclasses in consuming modules.
     open val supportsNativeGlassHardwareLinearSampling: Boolean get() = false
 
@@ -63,13 +63,6 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     internal var materializedInputEffects: List<RenderEffect> = emptyList()
     internal var materializedMipAtlas: NativeGlassMipAtlas? = null
     internal var materializedOpticalStage: NativeGlassTwoRateOpticalStage? = null
-    /** Last platform blur effect; animated blur updates should not retain every prior radius. */
-    internal var cachedBlurInput: RenderEffect? = null
-    internal var cachedBlurInputKnown: Boolean = false
-    internal var cachedBlurRadiusX: Float = Float.NaN
-    internal var cachedBlurRadiusY: Float = Float.NaN
-    internal var cachedBlurTileMode: TileMode? = null
-    internal var cachedBlurEffect: RenderEffect? = null
     internal var colorManagedNativeGlass: Boolean = false
     internal var nativeGlassHardwareRendering: Boolean = false
     internal var nativeGlassHeadroom: Float = 1f
@@ -91,11 +84,16 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     }
 
     private val runtimeShaderCache = RuntimeShaderCacheImpl()
+    internal val runtimeShaderRevision: Int get() = runtimeShaderCache.revision
     private val resources = mutableMapOf<String, Any>()
 
     @Suppress("UNCHECKED_CAST")
     internal fun <T : Any> cachedResource(key: String, create: () -> T): T =
         resources.getOrPut(key, create) as T
+
+    internal fun removeCachedResource(key: String) {
+        resources.remove(key)
+    }
 
     override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
         return runtimeShaderCache.obtainRuntimeShader(key, string)

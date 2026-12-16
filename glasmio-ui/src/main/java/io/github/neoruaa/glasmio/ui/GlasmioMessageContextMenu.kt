@@ -201,6 +201,7 @@ fun GlasmioMessageContextMenu(
                             scaleY = scaleX
                         }) {
                         CompositionLocalProvider(
+                            LocalMenuItemColumns provides remember(retainedActions) { menuItemColumns(retainedActions) },
                             LocalIosPopupMenuInteractive provides expanded,
                             LocalMenuBackdropHost provides menuBackdropHost,
                         ) {
@@ -221,6 +222,7 @@ fun GlasmioMessageContextMenu(
                                             subtitle = action.subtitle,
                                             systemName = action.systemName,
                                             icon = action.icon,
+                                            checked = action.checked,
                                             destructive = action.destructive,
                                             enabled = action.enabled,
                                             backdrop = childBackdrop,
@@ -263,7 +265,7 @@ internal fun placeMessageContext(source: Rect, viewport: Rect, actions: List<Gla
     val pickerReserve = if (showReactions) pickerHeight + 5f * density else 0f
     val menuGap = 8f * density
     val requestedMenuHeight = menuContentHeight(
-        actions.map { menuItemHeight(44.dp, it.title, it.subtitle) },
+        actions.map { menuItemHeight(DefaultMenuItemHeight, it.title, it.subtitle) },
         actions.count { it.separatorBefore },
     ).value * density
     val available = (height - pickerReserve - menuGap).coerceAtLeast(1f)

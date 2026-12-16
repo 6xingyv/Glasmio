@@ -3,7 +3,6 @@ package io.github.neoruaa.glasmio.scaffold
 import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.glass.*
 import io.github.neoruaa.glasmio.ui.*
-import io.github.neoruaa.glasmio.icons.*
 
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader
@@ -11,6 +10,7 @@ import android.os.Build
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -231,7 +231,7 @@ fun rememberGlasmioGridCollapseProgress(
  * Fixed iOS navigation bar over a progressively blurred scroll source.
  *
  * The scrolling layer exports its rendered result to a dedicated backdrop. The toolbar is kept
- * outside that layer, so the backdrop graph cannot recursively sample the toolbar itself.
+ * outside that layer. The scroll bar follows the list between the toolbar and bottom inset.
  */
 @Composable
 fun GlasmioPinnedListPage(
@@ -256,6 +256,56 @@ fun GlasmioPinnedListPage(
     backgroundBrush: Brush? = null,
     bottomPaddingValues: PaddingValues? = null,
     content: LazyListScope.() -> Unit,
+) = GlasmioPinnedListPage(
+    title = title,
+    bottomPadding = bottomPadding,
+    horizontalContentPadding = horizontalContentPadding,
+    modifier = modifier,
+    subtitle = subtitle,
+    listState = listState,
+    showsLargeTitle = showsLargeTitle,
+    collapseEnterBreakpoint = collapseEnterBreakpoint,
+    collapseExitBreakpoint = collapseExitBreakpoint,
+    collapseAnimationSpec = collapseAnimationSpec,
+    largeTitleHorizontalPadding = largeTitleHorizontalPadding,
+    verticalArrangement = verticalArrangement,
+    onNavigateBack = onNavigateBack,
+    navigateBackContentDescription = navigateBackContentDescription,
+    actions = actions,
+    actionsStyle = actionsStyle,
+    actionsSeparationProgress = actionsSeparationProgress,
+    backgroundColor = backgroundColor,
+    backgroundBrush = backgroundBrush,
+    bottomPaddingValues = bottomPaddingValues,
+    showScrollBar = true,
+    content = content,
+)
+
+/** Set [showScrollBar] to false to hide the draggable indicator while keeping list scrolling and title collapse. */
+@Composable
+fun GlasmioPinnedListPage(
+    title: String,
+    bottomPadding: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+    horizontalContentPadding: Dp = IosPageHorizontalPadding,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    listState: LazyListState = rememberLazyListState(),
+    showsLargeTitle: Boolean = true,
+    collapseEnterBreakpoint: Dp = GlasmioHeaderCollapseDefaults.EnterBreakpoint,
+    collapseExitBreakpoint: Dp = GlasmioHeaderCollapseDefaults.ExitBreakpoint,
+    collapseAnimationSpec: AnimationSpec<Float> = GlasmioHeaderCollapseDefaults.Spring,
+    largeTitleHorizontalPadding: Dp = 4.dp,
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(10.dp),
+    onNavigateBack: (() -> Unit)? = null,
+    navigateBackContentDescription: String = "Back",
+    actions: @Composable RowScope.() -> Unit = {},
+    actionsStyle: GlasmioToolbarActionStyle = GlasmioToolbarActionStyle.Merged,
+    actionsSeparationProgress: Float? = null,
+    backgroundColor: Color? = null,
+    backgroundBrush: Brush? = null,
+    bottomPaddingValues: PaddingValues? = null,
+    showScrollBar: Boolean,
+    content: LazyListScope.() -> Unit,
 ) {
     // The title collapses on a breakpoint, while the material keeps fading with the scroll offset.
     val animatedCollapseState = rememberGlasmioHeaderCollapseState(
@@ -271,8 +321,10 @@ fun GlasmioPinnedListPage(
     val scrollEdgeProvider = remember(scrollEdgeState) { { scrollEdgeState.value } }
     GlasmioPinnedPage(
         title = title,
+        scrollBarState = listState,
         subtitle = subtitle,
         bottomPadding = bottomPadding,
+        bottomPaddingValues = bottomPaddingValues,
         modifier = modifier,
         onNavigateBack = onNavigateBack,
         navigateBackContentDescription = navigateBackContentDescription,
@@ -283,23 +335,20 @@ fun GlasmioPinnedListPage(
         topBarBlurProgressProvider = scrollEdgeProvider,
         backgroundColor = backgroundColor,
         backgroundBrush = backgroundBrush,
+        showScrollBar = showScrollBar,
     ) { contentPadding ->
-        val listContentPadding = remember(contentPadding, horizontalContentPadding, bottomPaddingValues) {
-            // Keep animated bottom insets in LazyColumn measurement, not page composition.
+        val listContentPadding = remember(contentPadding, horizontalContentPadding) {
             object : PaddingValues by contentPadding {
                 override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = horizontalContentPadding
 
                 override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = horizontalContentPadding
-
-                override fun calculateBottomPadding(): Dp =
-                    contentPadding.calculateBottomPadding() +
-                        (bottomPaddingValues?.calculateBottomPadding() ?: 0.dp)
             }
         }
         // A different scroll state owns a different measurement node and item provider.
         key(listState) {
             LazyColumn(
                 state = listState,
+                flingBehavior = rememberGlasmioFlingBehavior(),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = listContentPadding,
                 verticalArrangement = verticalArrangement,
@@ -375,30 +424,130 @@ fun GlasmioPinnedPage(
     backgroundBrush: Brush? = null,
     background: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable BoxScope.(PaddingValues) -> Unit,
+) = GlasmioPinnedPage(
+    title = title,
+    scrollBarState = null,
+    bottomPadding = bottomPadding,
+    modifier = modifier,
+    subtitle = subtitle,
+    onNavigateBack = onNavigateBack,
+    navigateBackContentDescription = navigateBackContentDescription,
+    actions = actions,
+    actionsStyle = actionsStyle,
+    actionsSeparationProgress = actionsSeparationProgress,
+    collapseProgress = collapseProgress,
+    collapseProgressProvider = collapseProgressProvider,
+    backgroundColor = backgroundColor,
+    topBarBlurProgress = topBarBlurProgress,
+    topBarBlurProgressProvider = topBarBlurProgressProvider,
+    backgroundBrush = backgroundBrush,
+    background = background,
+    content = content,
+)
+
+/** A pinned page with a scroll bar bound to the supplied body and its current bottom inset. */
+@Composable
+fun GlasmioPinnedPage(
+    title: String,
+    scrollBarState: ScrollableState?,
+    bottomPadding: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onNavigateBack: (() -> Unit)? = null,
+    navigateBackContentDescription: String = "Back",
+    actions: @Composable RowScope.() -> Unit = {},
+    actionsStyle: GlasmioToolbarActionStyle = GlasmioToolbarActionStyle.Merged,
+    actionsSeparationProgress: Float? = null,
+    collapseProgress: Float = 1f,
+    collapseProgressProvider: (() -> Float)? = null,
+    backgroundColor: Color? = null,
+    topBarBlurProgress: Float = 0f,
+    topBarBlurProgressProvider: (() -> Float)? = null,
+    backgroundBrush: Brush? = null,
+    background: (@Composable BoxScope.() -> Unit)? = null,
+    bottomPaddingValues: PaddingValues? = null,
+    reverseScrolling: Boolean = false,
+    content: @Composable BoxScope.(PaddingValues) -> Unit,
+) = GlasmioPinnedPage(
+    title = title,
+    scrollBarState = scrollBarState,
+    bottomPadding = bottomPadding,
+    modifier = modifier,
+    subtitle = subtitle,
+    onNavigateBack = onNavigateBack,
+    navigateBackContentDescription = navigateBackContentDescription,
+    actions = actions,
+    actionsStyle = actionsStyle,
+    actionsSeparationProgress = actionsSeparationProgress,
+    collapseProgress = collapseProgress,
+    collapseProgressProvider = collapseProgressProvider,
+    backgroundColor = backgroundColor,
+    topBarBlurProgress = topBarBlurProgress,
+    topBarBlurProgressProvider = topBarBlurProgressProvider,
+    backgroundBrush = backgroundBrush,
+    background = background,
+    bottomPaddingValues = bottomPaddingValues,
+    reverseScrolling = reverseScrolling,
+    showScrollBar = true,
+    content = content,
+)
+
+/** Set [showScrollBar] to false to hide the indicator for [scrollBarState], including a nested list using the same state. */
+@Composable
+fun GlasmioPinnedPage(
+    title: String,
+    scrollBarState: ScrollableState?,
+    bottomPadding: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onNavigateBack: (() -> Unit)? = null,
+    navigateBackContentDescription: String = "Back",
+    actions: @Composable RowScope.() -> Unit = {},
+    actionsStyle: GlasmioToolbarActionStyle = GlasmioToolbarActionStyle.Merged,
+    actionsSeparationProgress: Float? = null,
+    collapseProgress: Float = 1f,
+    collapseProgressProvider: (() -> Float)? = null,
+    backgroundColor: Color? = null,
+    topBarBlurProgress: Float = 0f,
+    topBarBlurProgressProvider: (() -> Float)? = null,
+    backgroundBrush: Brush? = null,
+    background: (@Composable BoxScope.() -> Unit)? = null,
+    bottomPaddingValues: PaddingValues? = null,
+    reverseScrolling: Boolean = false,
+    showScrollBar: Boolean,
+    content: @Composable BoxScope.(PaddingValues) -> Unit,
 ) {
     val pageBackdrop = rememberLayerBackdrop()
     val colors = LocalGlassColors.current
     val pageBackground = backgroundColor ?: colors.groupedBackground
     val headerInsets = WindowInsets.glasmioPageHeaderInsets
     val toolbarHeight = headerInsets.asPaddingValues().calculateTopPadding() + 62.dp
-    val contentPadding = PaddingValues(
-        start = IosPageHorizontalPadding,
-        top = toolbarHeight + 10.dp,
-        end = IosPageHorizontalPadding,
-        bottom = bottomPadding + 24.dp,
-    )
+    val contentPadding = remember(toolbarHeight, bottomPadding, bottomPaddingValues) {
+        val fixed = PaddingValues(
+            start = IosPageHorizontalPadding, top = toolbarHeight + 10.dp,
+            end = IosPageHorizontalPadding, bottom = bottomPadding + 24.dp,
+        )
+        if (bottomPaddingValues == null) fixed else object : PaddingValues by fixed {
+            // Read the same animated inset in both list and scroll bar measurement.
+            override fun calculateBottomPadding(): Dp =
+                fixed.calculateBottomPadding() + bottomPaddingValues.calculateBottomPadding()
+        }
+    }
     val resolvedEdgeProvider = topBarBlurProgressProvider ?: { topBarBlurProgress }
 
     CompositionLocalProvider(LocalContentColor provides colors.content) {
         Box(modifier.fillMaxSize()) {
             GlasmioPageBody(
                 contentPadding = contentPadding,
+                scrollBarState = scrollBarState,
+                reverseScrolling = reverseScrolling,
                 topBarBlurProgress = resolvedEdgeProvider,
                 modifier = Modifier.fillMaxSize(),
                 backgroundColor = pageBackground,
                 backgroundBrush = backgroundBrush,
                 background = background,
                 backdrop = pageBackdrop,
+                showScrollBar = showScrollBar,
                 content = content,
             )
             CompositionLocalProvider(LocalGlassBackdrop provides pageBackdrop) {
@@ -412,11 +561,7 @@ fun GlasmioPinnedPage(
                     navigation = onNavigateBack?.let { navigateBack ->
                         {
                             GlasmioIconButton(navigateBack) {
-                                SfIcon(
-                                    SfSymbol.ChevronBack,
-                                    navigateBackContentDescription,
-                                    mirrored = true,
-                                )
+                                GlasmioBackIcon(navigateBackContentDescription)
                             }
                         }
                     },

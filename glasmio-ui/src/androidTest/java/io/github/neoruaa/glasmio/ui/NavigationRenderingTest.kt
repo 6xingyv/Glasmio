@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -47,29 +48,42 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
@@ -128,6 +142,7 @@ import io.github.neoruaa.glasmio.core.GlassColors
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.GlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.LocalGlassContentColor
 import io.github.neoruaa.glasmio.core.defaultGlassColors
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.icons.SfIcon
@@ -141,12 +156,14 @@ import io.github.neoruaa.glasmio.glass.nativeControlLens
 import io.github.neoruaa.glasmio.glass.nativeControlLensProgram
 import io.github.neoruaa.glasmio.glass.nativeControlLensReferenceProducer
 import io.github.neoruaa.glasmio.glass.render.BackdropEffectScopeImpl
+import io.github.neoruaa.glasmio.glass.render.effects.blur
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import io.github.neoruaa.glasmio.glass.NavigationDropShadowRenderer
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
 import io.github.neoruaa.glasmio.glass.rememberSettledBackdrop
+import io.github.neoruaa.glasmio.glass.LocalControlLensBackdrop
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
@@ -154,6 +171,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.materializeNativeGlassAtlas
 import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop
+import io.github.neoruaa.glasmio.glass.render.drawDirectBackdrop
 import io.github.neoruaa.glasmio.glass.render.sampleBackdropLuminance
 import io.github.neoruaa.glasmio.glass.render.rememberBackdropLuminance
 import io.github.neoruaa.glasmio.glass.render.rememberResolvedGlassMaterialContext
@@ -164,6 +182,8 @@ import io.github.neoruaa.glasmio.glass.navigationGlassBackgroundResolved
 import io.github.neoruaa.glasmio.glass.nativeNavigationGlassFilter
 import io.github.neoruaa.glasmio.glass.rememberNavigationInnerShadows
 import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
+import io.github.neoruaa.glasmio.glass.GlasmioToolbarContactRow
+import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionGroup
 import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionStyle
 import io.github.neoruaa.glasmio.glass.glasmioMenuAnchor
@@ -174,6 +194,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -184,6 +206,31 @@ import org.junit.runner.RunWith
 class NavigationRenderingTest {
     @get:Rule val compose = createComposeRule()
     private val library = GlasmioTabItem("library", "Library", SfSymbol.MusicNoteList)
+
+    @Test
+    fun platformBlurReusesOnlyMatchingInputsUntilDetach() {
+        val scope = object : BackdropEffectScopeImpl() { override val shape = RectangleShape }
+        fun applyBlur(input: RenderEffect? = null, radius: Float = 8f, tileMode: TileMode = TileMode.Clamp): RenderEffect {
+            scope.apply {
+                renderEffect = input
+                blur(radius, tileMode)
+            }
+            return checkNotNull(scope.renderEffect)
+        }
+
+        val first = applyBlur()
+        assertTrue(first === applyBlur())
+        val upstream = BlurEffect(null, 2f, 2f)
+        val chained = applyBlur(upstream)
+        assertTrue(chained !== first)
+        assertTrue(chained === applyBlur(upstream))
+        val resized = applyBlur(upstream, 9f)
+        assertTrue(resized !== chained)
+        val mirrored = applyBlur(upstream, 9f, TileMode.Mirror)
+        assertTrue(mirrored !== resized)
+        scope.reset()
+        assertTrue(mirrored !== applyBlur(upstream, 9f, TileMode.Mirror))
+    }
 
     @Test
     fun controlLensConsumerPoolRetainsFullSourceSnapshotsAcrossEvictionAndFailedLeases() {
@@ -410,11 +457,12 @@ class NavigationRenderingTest {
                             val actualSecond = frame(secondOwner, true)
                             fun reference(owner: FixtureScope, producer: FixtureScope, actual: LensPoolFrame, second: Boolean): LensPoolFrame {
                                 val content = if (second) !case.content else case.content
-                                val layout = actual.controlAtlas?.samplingLayoutKey ?: (
-                                    if (small && fullyResting && !content) "packed1" else "packed4") + ".linear=false"
+                                val restingThumb = small && fullyResting && !content
+                                val packedLayout = (if (restingThumb) "packed1" else "packed4") +
+                                    ".linear=false" + if (case.managed) ".control" else ""
+                                val layout = actual.controlAtlas?.samplingLayoutKey ?: packedLayout
                                 val sourceKey = "Glasmio.ControlLens.${case.managed}.$fullyResting.$small.$tab.$precomposedScene.layout=" +
-                                    "$layout.sampledScene=${tabPlanes && precomposedScene}" +
-                                    ".field=${actual.controlAtlas?.controlFieldPlane != null}.builtin.source"
+                                    "$layout.sampledScene=$activeTab.uniformRounded=$activeTab.restingThumb=$restingThumb.builtin.source"
                                 val source = producer.cachedResource<String>(sourceKey) { error("Missing production consumer source") }
                                 var result: LensPoolFrame? = null
                                 val privateCalls = owner.privateConsumerCalls
@@ -1126,6 +1174,149 @@ class NavigationRenderingTest {
     }
 
     @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 33)
+    fun releasingTabLensKeepsBlurAndTintInsideTheCapsule() {
+        val lift = mutableFloatStateOf(1f)
+        var renderedAtlas: io.github.neoruaa.glasmio.glass.NativeGlassMipAtlas? = null
+        val center = Offset(112f, 72f)
+        val neighbors = listOf(Offset(48f, 72f), Offset(176f, 72f), Offset(112f, 28f), Offset(112f, 116f))
+        val labels = neighbors + center
+        val ink = Color(0xFF383838)
+        fun DrawScope.drawLabels(color: Color) {
+            for (point in labels) drawRect(color, point - Offset(6f, 6f), Size(12f, 12f))
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                val portal = rememberLayerBackdrop(onDraw = { drawLabels(Color.Blue) })
+                GlasmioBackdropHost(
+                    modifier = Modifier.size(224.dp, 144.dp).testTag("tab-lens-neighbors"),
+                    sampledContent = {
+                        Canvas(Modifier.fillMaxSize()) {
+                            drawRect(Color.LightGray)
+                            // This patch stays above the lifted capsule and inside its 25 dp output margin.
+                            repeat(8) { stripe ->
+                                drawRect(if (stripe % 2 == 0) Color.Black else Color.White,
+                                    Offset(80f + stripe * 2f, 30f), Size(2f, 8f))
+                            }
+                        }
+                    },
+                ) { natural ->
+                    Canvas(Modifier.fillMaxSize()) { drawLabels(ink) }
+                    Box(Modifier.fillMaxSize().layerBackdrop(portal))
+                    Box(Modifier.align(Alignment.Center).size(80.dp, 40.dp)
+                        .nativeControlLensGeometry(NativeControlLensStyle.TabBarIndicator, { lift.floatValue })
+                        .drawPlainBackdrop(
+                            backdrop = natural,
+                            shape = { com.kyant.shapes.Capsule() },
+                            effects = {
+                                nativeControlLens(NativeControlLensStyle.TabBarIndicator, lift.floatValue,
+                                    isDark = false, liftedContent = portal)
+                                renderedAtlas = (this as BackdropEffectScopeImpl).materializedMipAtlas
+                            },
+                        ))
+                }
+            }
+        }
+        for (progress in listOf(.15f, .5f, 1f)) {
+            compose.runOnIdle { lift.floatValue = progress }
+            val pixels = compose.onNodeWithTag("tab-lens-neighbors").captureToImage().toPixelMap()
+            val atlas = compose.runOnIdle { requireNotNull(renderedAtlas) }
+            assertEquals("The consumer atlas must contain only the raw backdrop and optical scene",
+                requireNotNull(atlas.controlConsumerPacking).storageSize, atlas.size)
+            assertEquals("Partial lift needs only the two Gaussian passes and full lift needs neither",
+                if (progress == 1f) 0 else 2, atlas.producerStages.size)
+            val selected = pixels[center.x.toInt(), center.y.toInt()]
+            assertTrue("The active lens must draw the blue label at lift=$progress: $selected",
+                selected.blue - maxOf(selected.red, selected.green) > .25f)
+            val stripeContrast = pixels[90, 34].red - pixels[88, 34].red
+            assertTrue("Releasing the lens blurred the stripes above it at lift=$progress: $stripeContrast",
+                stripeContrast > .9f)
+            // Sample inside the padded output on all four sides, clear of the capsule's native shadow.
+            for (point in neighbors) {
+                val color = pixels[point.x.toInt(), point.y.toInt()]
+                val difference = maxOf(abs(color.red - ink.red), abs(color.green - ink.green), abs(color.blue - ink.blue))
+                assertTrue("The lens changed its neighbor at $point, lift=$progress: $color", difference < .025f)
+            }
+        }
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 33)
+    fun tabLensLeavesTranslucentBackdropOutsideItsOpticalBounds() {
+        val stripeAlphas = listOf(.15f, .82f, 254f / 255f, 1f)
+        val enabled = mutableStateOf(false)
+        val rasterScale = mutableFloatStateOf(1f)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f)) {
+                GlasmioBackdropHost(
+                    modifier = Modifier.size(192.dp, 136.dp).background(Color.Cyan).testTag("translucent-lens"),
+                    sampledContent = {
+                        Canvas(Modifier.fillMaxSize()) {
+                            repeat(size.width.toInt() / 3 + 1) { i ->
+                                val alpha = stripeAlphas[i % stripeAlphas.size]
+                                drawRect(Color.Red.copy(alpha = alpha), Offset(i * 3f, 0f), Size(3f, size.height))
+                            }
+                        }
+                    },
+                ) { natural ->
+                    Canvas(Modifier.fillMaxSize()) { drawRect(Color(0xFF202020)) }
+                    if (enabled.value) Box(Modifier.align(Alignment.Center).size(80.dp, 36.dp)
+                        .drawPlainBackdrop(backdrop = natural, shape = { com.kyant.shapes.Capsule() },
+                            samplingScale = { _, _ -> rasterScale.floatValue },
+                            effects = { nativeControlLens(NativeControlLensStyle.TabBarIndicator, .35f, false) }))
+                }
+            }
+        }
+        val subject = compose.onNodeWithTag("translucent-lens")
+        val baseline = subject.captureToImage().toPixelMap()
+
+        for (scale in listOf(1f, .75f, .55f)) {
+            compose.runOnIdle {
+                rasterScale.floatValue = scale
+                enabled.value = true
+            }
+            val active = subject.captureToImage().toPixelMap()
+            var maxError = 0f
+            for (y in 45..51) for (x in 94..193) {
+                maxError = maxOf(maxError, abs(active[x, y].red - baseline[x, y].red))
+            }
+            assertTrue("A translucent backdrop must leave the exterior unchanged at scale=$scale: $maxError",
+                maxError <= 2f / 255f)
+        }
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 33)
+    fun translucentTabLensRetainsDisplacedContentNearItsEdge() {
+        val lift = mutableFloatStateOf(.65f)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                val portal = rememberLayerBackdrop(onDraw = { drawRect(Color.Blue) })
+                GlasmioBackdropHost(sampledColor = Color.Transparent,
+                    modifier = Modifier.size(160.dp, 144.dp).background(Color.Black).testTag("tab-portal-edge")) { natural ->
+                    Box(Modifier.fillMaxSize().layerBackdrop(portal))
+                    Box(Modifier.align(Alignment.Center).size(120.dp, 96.dp).drawPlainBackdrop(
+                        backdrop = natural,
+                        shape = { com.kyant.shapes.Capsule() },
+                        effects = {
+                            nativeControlLens(NativeControlLensStyle.TabBarIndicator, lift.floatValue,
+                                isDark = false, liftedContent = portal)
+                        },
+                    ))
+                }
+            }
+        }
+        val subject = compose.onNodeWithTag("tab-portal-edge")
+        // At partial lift the ray lands inside the portal despite starting 10 px above the face.
+        val partial = subject.captureToImage().toPixelMap()[80, 14]
+        assertTrue("Partial lift must retain the displaced portal at its upper edge: $partial", partial.blue > .2f)
+        compose.runOnIdle { lift.floatValue = 1f }
+        compose.waitForIdle()
+        val held = subject.captureToImage().toPixelMap()[80, 14]
+        assertTrue("At full lift the outer portal contribution disappears: $held", held.blue < .02f)
+    }
+
+    @Test
     fun nativeMipGridsMatchTheOriginalMetalKernelOnOddAndEvenTextures() {
         val json = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context.assets
             .open("native-mip-fixture.json").bufferedReader().use { org.json.JSONObject(it.readText()) }
@@ -1819,7 +2010,7 @@ half4 main(half4 src, half4 dst) {
     fun ownedMipSourceRetainsItsGraphAndKeepsChildRecordingsLive() {
         val phase = mutableStateOf(0)
         val showReference = mutableStateOf(false)
-        val recordings = Array(11) { ArrayList<Pair<Int, Int>>() }
+        val recordings = Array(14) { ArrayList<Pair<Int, Int>>() }
         var retained: io.github.neoruaa.glasmio.glass.NativeGlassAtlasPasses? = null
         compose.setContent {
             val current = phase.value
@@ -1867,7 +2058,9 @@ half4 main(half4 src, half4 dst) {
                     val actual = cached.recordPyramid(atlas, record = { layer, size, block ->
                         count++
                         layer.record(this, layoutDirection, size, block)
-                    }, sourceBlock = { sourceCalls++; drawLayer(source) }, sourceLayer = source, recordingScope = this)
+                    }, sourceBlock = { sourceCalls++; drawLayer(source) },
+                        sourceLayer = source.takeIf { current < 11 || current == 13 }, recordingScope = this,
+                        privateCapture = current in 11..12)
                     val expected = reference.recordPyramid(fresh, record = { layer, size, block ->
                         layer.record(this, layoutDirection, size, block)
                     }, sourceBlock = { drawLayer(source) })
@@ -1890,6 +2083,9 @@ half4 main(half4 src, half4 dst) {
                 if (current == 1 || current == 10) {
                     assertEquals("Stable owned graphs must not record any pass at phase $current", 0, count)
                     assertEquals("Stable owned graphs must not replay their source callback", 0, sourceCalls)
+                } else if (current == 12) {
+                    assertEquals("Only the private capture should record again", 1, count)
+                    assertEquals("The input stays live", 1, sourceCalls)
                 } else {
                     assertTrue("Source, effect, environment or allocation changes must record at phase $current", count > 0)
                     assertEquals("An invalidated graph records its source once", 1, sourceCalls)
@@ -2820,11 +3016,13 @@ half4 main(half4 src, half4 dst) {
                         searchKey = "search",
                         onSidebarToggle = { sidebarRequests++ },
                         modifier = Modifier.testTag("landscape-press"),
+                        backdrop = emptyBackdrop(),
                     )
                 }
             }
         }
         val bar = compose.onNodeWithTag("landscape-press")
+        val lens = compose.onNodeWithTag("LandscapeNavigationLiftedLens", useUnmergedTree = true)
         fun center(label: String): Offset {
             val tab = compose.onNodeWithContentDescription(label).fetchSemanticsNode().boundsInRoot
             return tab.center - bar.fetchSemanticsNode().boundsInRoot.topLeft
@@ -2846,14 +3044,14 @@ half4 main(half4 src, half4 dst) {
                 up(1)
             }
             compose.runOnIdle { assertTrue("A second finger cannot take over tab selection", requests.isEmpty()) }
-            val originalIndicator = compose.onNodeWithTag("LandscapeNavigationIndicator").fetchSemanticsNode().boundsInRoot
+            val originalIndicator = lens.fetchSemanticsNode().boundsInRoot
             bar.performTouchInput { down(target) }
             compose.runOnIdle { assertTrue("A held landscape preview leaves the route selected", requests.isEmpty()) }
-            val preview = compose.onNodeWithTag("LandscapeNavigationIndicator").fetchSemanticsNode().boundsInRoot
+            val preview = lens.fetchSemanticsNode().boundsInRoot
             assertTrue("The lens must move on down before navigation commits", abs(preview.center.x - originalIndicator.center.x) > 1f)
             bar.performTouchInput { cancel() }
             compose.runOnIdle { assertTrue(requests.isEmpty()) }
-            val restored = compose.onNodeWithTag("LandscapeNavigationIndicator").fetchSemanticsNode().boundsInRoot
+            val restored = lens.fetchSemanticsNode().boundsInRoot
             assertEquals("Cancel restores the original lens", originalIndicator.center.x, restored.center.x, 1f)
             bar.performTouchInput { down(target); up() }
             compose.runOnIdle { assertEquals(listOf("long"), requests) }
@@ -2900,6 +3098,7 @@ half4 main(half4 src, half4 dst) {
                         compactSize = 48.dp,
                         modifier = Modifier.width(320.dp).testTag("press-navigation")
                             .onGloballyPositioned { barBounds = it.boundsInWindow() },
+                        backdrop = emptyBackdrop(),
                         onItemBoundsChanged = { key, bounds -> itemBounds[key] = bounds },
                     )
                 }
@@ -2949,7 +3148,7 @@ half4 main(half4 src, half4 dst) {
             assertTrue(requests.isEmpty())
             compact.floatValue = 1f
         }
-        bar.performTouchInput { click() }
+        compose.onNodeWithContentDescription("Search").assertIsSelected().performTouchInput { click(center) }
         compose.runOnIdle {
             assertEquals("Compact input still expands the bar", 1, expansions)
             assertTrue(requests.isEmpty())
@@ -3604,6 +3803,66 @@ half4 main(half4 src, half4 dst) {
     }
 
     @Test
+    fun groupedRowSurfacesMatchTheMeasuredGroupOutline() {
+        val rows = mutableStateOf(listOf(52, 52))
+        val mode = mutableIntStateOf(0)
+        compose.setContent {
+            GlasmioTheme(isDark = false) {
+                val density = LocalDensity.current
+                val heights = rows.value.map { with(density) { it.dp.roundToPx() } }
+                val groupHeight = with(density) { heights.sum().toDp() }
+                val groupClip = when (mode.intValue) {
+                    0 -> Modifier.clip(RoundedRectangle(26.dp))
+                    1 -> Modifier.glasmioGroupedListClip()
+                    else -> Modifier
+                }
+                Box(Modifier.testTag("grouped-outline").background(Color.Black)) {
+                    Column(groupClip) {
+                        var top = 0
+                        heights.forEachIndexed { index, height ->
+                            val row = when (mode.intValue) {
+                                0 -> Modifier.background(LocalGlassColors.current.elevatedBackground)
+                                1 -> Modifier.glasmioGroupedListRowBackground()
+                                2 -> Modifier.glasmioGroupedListRowBackground(groupHeight, with(density) { top.toDp() })
+                                else -> Modifier.glasmioGroupedListRowBackground(index == 0, index == heights.lastIndex)
+                            }
+                            Box(Modifier.size(176.dp, rows.value[index].dp).then(row))
+                            top += height
+                        }
+                    }
+                }
+            }
+        }
+
+        val group = compose.onNodeWithTag("grouped-outline")
+        for (heights in listOf(listOf(52, 52), listOf(44, 44), listOf(14, 10, 18), listOf(30))) {
+            compose.runOnIdle {
+                rows.value = heights
+                mode.intValue = 0
+            }
+            val reference = group.captureToImage().toPixelMap()
+            assertTrue(reference[0, 0].red < .1f)
+            assertTrue(reference[reference.width / 2, reference.height / 2].red > .9f)
+            val modes = if (heights.first() == 52 || heights.size == 1) 1..3 else 1..2
+            for (candidate in modes) {
+                compose.runOnIdle { mode.intValue = candidate }
+                val actual = group.captureToImage().toPixelMap()
+                assertEquals(reference.width, actual.width)
+                assertEquals(reference.height, actual.height)
+                var edgeError = 0f
+                for (y in 0 until actual.height) {
+                    for (x in 0 until actual.width) {
+                        edgeError += abs(reference[x, y].red - actual[x, y].red)
+                    }
+                }
+                // A rasterized intersection can differ fractionally along the antialiased edge.
+                assertTrue("heights=$heights mode=$candidate pixel coverage error=$edgeError",
+                    edgeError < actual.height * .3f)
+            }
+        }
+    }
+
+    @Test
     fun groupedSeparatorsPreservePressedTopEdgeAndFollowKeyedLayout() {
         val rows = mutableStateListOf("First", "Second")
         val framed = mutableStateOf(true)
@@ -3653,6 +3912,205 @@ half4 main(half4 src, half4 dst) {
         val unframed = compose.onNodeWithTag("separator-group").captureToImage().toPixelMap()
         assertTrue("Unframed groups retain the standalone TextField separator",
             colorError(unframed[unframed.width / 2, 0], Color.White) > .02f)
+    }
+
+    @Test
+    fun sheetControlLensSamplesTheBodyAboveTheClippedContentAndToolbar() {
+        org.junit.Assume.assumeTrue(io.github.neoruaa.glasmio.core.supportsLiquidGlassShaders())
+        val lifted = mutableStateOf(false)
+        compose.setContent {
+            GlasmioTheme {
+                GlasmioBackdropHost(
+                    modifier = Modifier.fillMaxSize(),
+                    sampledContent = { Box(Modifier.fillMaxSize().background(Color.Blue)) },
+                    overlayContent = {
+                        GlasmioBottomSheet(
+                            onDismissRequest = {},
+                            topBar = { Box(Modifier.fillMaxWidth().height(54.dp).background(Color.Red).testTag("sheet-toolbar")) },
+                            contentBackground = { Box(Modifier.fillMaxSize().background(Color.Green)) },
+                        ) {
+                            val backdrop = requireNotNull(LocalControlLensBackdrop.current)
+                            val overlay = requireNotNull(rememberSheetControlLensOverlay())
+                            Box(
+                                Modifier.fillMaxWidth().padding(LocalGlasmioSheetContentPadding.current).height(24.dp).clipToBounds(),
+                                contentAlignment = Alignment.TopCenter,
+                            ) {
+                                Box(Modifier.size(24.dp).then(overlay.anchorModifier)) {
+                                    PlaceControlLens(overlay, active = { lifted.value }, visible = lifted.value) {
+                                        Box(Modifier.offset(y = (-24).dp).size(24.dp).clipToBounds().drawDirectBackdrop(backdrop))
+                                    }
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
+        val toolbar = compose.onNodeWithTag("sheet-toolbar").assertIsDisplayed()
+        fun toolbarSample(): Color {
+            val pixels = toolbar.captureToImage().toPixelMap()
+            return pixels[pixels.width / 2, pixels.height - with(compose.density) { 12.dp.roundToPx() }]
+        }
+        assertEquals(Color.Red, toolbarSample())
+        compose.runOnIdle { lifted.value = true }
+        assertEquals(Color.Green, toolbarSample())
+    }
+
+    @Test
+    fun segmentedControlRegistersItsLiftedIndicatorInTheSheetOverlay() {
+        org.junit.Assume.assumeTrue(io.github.neoruaa.glasmio.core.supportsLiquidGlassShaders())
+        lateinit var lensHost: ControlLensOverlayHost
+        compose.setContent {
+            GlasmioTheme {
+                GlasmioBackdropHost(
+                    modifier = Modifier.fillMaxSize(),
+                    sampledColor = Color.White,
+                    overlayContent = {
+                        GlasmioBottomSheet(
+                            onDismissRequest = {},
+                            topBar = { Box(Modifier.fillMaxWidth().height(54.dp).background(Color.Red)) },
+                        ) {
+                            val host = requireNotNull(currentSheetLensHost())
+                            SideEffect { lensHost = host }
+                            Box(Modifier.padding(LocalGlasmioSheetContentPadding.current)) {
+                                GlasmioSegmentedControl(
+                                    items = listOf(0 to "Grid", 1 to "Spectrum"),
+                                    selected = 0,
+                                    onSelected = {},
+                                    modifier = Modifier.width(200.dp).testTag("sheet-segmented"),
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
+        val control = compose.onNodeWithTag("sheet-segmented").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(lensHost.lenses.isEmpty()) }
+        control.performTouchInput { down(Offset(width / 4f, height / 2f)) }
+        compose.mainClock.advanceTimeBy(350)
+        compose.runOnIdle { assertEquals(1, lensHost.lenses.size) }
+        control.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.runOnIdle { assertTrue(lensHost.lenses.isEmpty()) }
+    }
+
+    @Test
+    fun sheetControlLensUsesAllPaintedAncestorsAtItsPosition() {
+        val card = Color(0xFF272729)
+        val outer = Color.Red.copy(alpha = 0.5f)
+        val inner = Color.Green.copy(alpha = 0.5f)
+        compose.setContent {
+            GlasmioTheme(isDark = true, appearance = GlassAppearance(reduceTransparency = true)) {
+                GlasmioSheetSurface(backdrop = emptyBackdrop(), glassFraction = 0f, interactive = false) {
+                    Column(Modifier.padding(20.dp)) {
+                        ControlLensBackgroundProbe("sheet-source")
+                        GlasmioCard {
+                            Column(Modifier.padding(12.dp)) {
+                                ControlLensBackgroundProbe("card-source")
+                                Box(Modifier.glasmioControlBackground(outer).padding(8.dp)) {
+                                    Box(Modifier.glasmioControlBackground(inner).padding(8.dp)) {
+                                        ControlLensBackgroundProbe("nested-source")
+                                    }
+                                }
+                            }
+                        }
+                        GlasmioGroupedList {
+                            GlasmioListRow("Option", trailing = { ControlLensBackgroundProbe("grouped-source") })
+                        }
+                        Box(Modifier.glasmioGroupedListRowBackground(first = true, last = true).padding(12.dp)) {
+                            ControlLensBackgroundProbe("virtual-source")
+                        }
+                    }
+                }
+            }
+        }
+
+        for ((tag, expected) in listOf(
+            "sheet-source" to Color(0xFF1C1C1E),
+            "card-source" to card,
+            "nested-source" to inner.compositeOver(outer.compositeOver(card)),
+            "grouped-source" to card,
+            "virtual-source" to card,
+        )) {
+            val pixels = compose.onNodeWithTag(tag).captureToImage().toPixelMap()
+            val actual = pixels[pixels.width / 2, pixels.height / 2]
+            val error = maxOf(abs(actual.red - expected.red), abs(actual.green - expected.green), abs(actual.blue - expected.blue))
+            assertTrue("$tag sampled $actual, expected $expected", error < 3f / 255f)
+        }
+    }
+
+    @Composable
+    private fun ControlLensBackgroundProbe(tag: String, backdrop: Backdrop = emptyBackdrop()) {
+        val source = rememberControlLensSource(backdrop)
+        Box(
+            Modifier.size(24.dp).testTag(tag).then(source.modifier).clipToBounds()
+                .background(Color.Magenta).drawDirectBackdrop(source.backdrop),
+        )
+    }
+
+    @Test
+    fun controlLensUsesThePaintedContainerOnRegularPages() {
+        val outer = Color.Red.copy(alpha = 0.5f)
+        val inner = Color.Green.copy(alpha = 0.5f)
+        val surface = Color(0xFF884422)
+        val pageFill = Color.Blue
+        val cardFill = Color(0xFF1C1C1E)
+        compose.setContent {
+            GlasmioTheme(isDark = true, appearance = GlassAppearance(reduceTransparency = true)) {
+                val explicitBackdrop = rememberCanvasBackdrop(Color.Yellow)
+                GlasmioBackdropHost(
+                    modifier = Modifier.fillMaxSize(),
+                    sampledContent = { Box(Modifier.fillMaxSize().background(pageFill)) },
+                    overlayContent = {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ControlLensBackgroundProbe("page-source")
+                            ControlLensBackgroundProbe("page-explicit-source", explicitBackdrop)
+                            Box(Modifier.glasmioControlBackground(outer)) {
+                                ControlLensBackgroundProbe("page-translucent-source")
+                            }
+                            GlasmioCard {
+                                Column {
+                                    ControlLensBackgroundProbe("page-card-source", explicitBackdrop)
+                                    Box(Modifier.glasmioControlBackground(outer)) {
+                                        Box(Modifier.glasmioControlBackground(inner)) {
+                                            ControlLensBackgroundProbe("page-nested-source")
+                                        }
+                                    }
+                                }
+                            }
+                            GlasmioGroupedList {
+                                GlasmioListRow("Option", trailing = { ControlLensBackgroundProbe("page-grouped-source") })
+                            }
+                            Box(Modifier.glasmioGroupedListRowBackground(first = true, last = true)) {
+                                ControlLensBackgroundProbe("page-virtual-source")
+                            }
+                            GlassSurface(navigationSurfaceColor = surface, sampleBackdrop = false) {
+                                ControlLensBackgroundProbe("page-surface-source")
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        compose.waitForIdle()
+        for ((tag, expected) in listOf(
+            "page-source" to pageFill,
+            "page-explicit-source" to Color.Yellow,
+            "page-translucent-source" to outer.compositeOver(pageFill),
+            "page-card-source" to cardFill,
+            "page-nested-source" to inner.compositeOver(outer.compositeOver(cardFill)),
+            "page-grouped-source" to cardFill,
+            "page-virtual-source" to cardFill,
+            "page-surface-source" to surface,
+        )) {
+            val pixels = compose.onNodeWithTag(tag).captureToImage().toPixelMap()
+            val actual = pixels[pixels.width / 2, pixels.height / 2]
+            val error = maxOf(abs(actual.red - expected.red), abs(actual.green - expected.green), abs(actual.blue - expected.blue))
+            assertTrue("$tag sampled $actual, expected $expected", error < 3f / 255f)
+        }
     }
 
     @Test
@@ -3794,6 +4252,34 @@ half4 main(half4 src, half4 dst) {
     }
 
     @Test
+    fun sheetVibrancyTracksDrawsWithoutRecomposingTheGroup() {
+        val progress = mutableFloatStateOf(.25f)
+        val material = IosSheetMaterialContext(false, 1f, animatedVibrancy = progress)
+        var compositions = 0
+        compose.setContent {
+            GlasmioTheme(isDark = false) {
+                Box(Modifier.size(128.dp).background(Color.Black)) {
+                    Box(Modifier.fillMaxSize().testTag("vibrant-cell")
+                        .sheetCellBackground(material, null, androidx.compose.ui.graphics.RectangleShape))
+                    SideEffect { compositions++ }
+                }
+            }
+        }
+        fun cellRed(): Float = compose.onNodeWithTag("vibrant-cell").captureToImage().toPixelMap()[16, 16].red
+        val before = cellRed()
+        val initial = compositions
+        compose.runOnIdle { progress.floatValue = .75f }
+        val after = cellRed()
+        compose.runOnIdle {
+            assertTrue("The live cell fill should reveal more of the black background", after < before - .05f)
+            assertEquals(initial, compositions)
+            assertTrue(material.hasVibrancy)
+            assertFalse(material.fullyVibrant)
+            assertFalse(material.opaque().hasVibrancy)
+        }
+    }
+
+    @Test
     fun sheetForegroundSurvivesTheGlassToOpaqueDetentAndBack() {
         val glass = mutableFloatStateOf(1f)
         val marker = Color(0xFF18A35C)
@@ -3885,9 +4371,17 @@ half4 main(half4 src, half4 dst) {
         val direction = mutableStateOf(LayoutDirection.Ltr)
         val position = Animatable(0f)
         val requests = mutableListOf<Int>()
+        val labelColors = mutableMapOf<Int, Color>()
+        var normalColor = Color.Unspecified
+        var pressedColor = Color.Unspecified
         val items = listOf(0 to "Quiet", 1 to "Balanced", 2 to "Open")
         compose.setContent {
             GlasmioTheme {
+                val colors = LocalGlassColors.current
+                SideEffect {
+                    normalColor = colors.content
+                    pressedColor = colors.secondaryContent
+                }
                 GlasmioBackdropProvider(emptyBackdrop()) {
                     CompositionLocalProvider(LocalLayoutDirection provides direction.value) {
                         GlasmioSegmentedControl(
@@ -3899,8 +4393,10 @@ half4 main(half4 src, half4 dst) {
                             height = 50.dp,
                             enabled = enabled.value,
                             deferSelection = true,
-                            itemContent = if (icons.value) { { _, _ ->
-                                Canvas(Modifier.size(25.dp)) { drawCircle(Color.Black) }
+                            itemContent = if (icons.value) { { index, _ ->
+                                val color = requireNotNull(LocalGlassContentColor.current)
+                                SideEffect { labelColors[index] = color }
+                                Canvas(Modifier.size(25.dp)) { drawCircle(color) }
                             } } else null,
                         )
                     }
@@ -3917,8 +4413,19 @@ half4 main(half4 src, half4 dst) {
         compose.runOnIdle { selected.value = 0 }
         compose.onNodeWithContentDescription("Quiet").assertIsSelected()
         // Exercise the real pointer route with its transparent optical label recording present.
-        group.performTouchInput { click(Offset(width / 2f, height / 2f)) }
-        compose.runOnIdle { assertEquals(listOf(1, 1), requests) }
+        group.performTouchInput { down(Offset(width / 2f, height / 2f)) }
+        compose.mainClock.advanceTimeBy(350)
+        compose.runOnIdle {
+            assertEquals(listOf(1), requests)
+            assertEquals(0f, position.value, 0.001f)
+            assertEquals(normalColor, labelColors[0])
+            assertEquals(pressedColor, labelColors[1])
+        }
+        group.performTouchInput { up() }
+        compose.runOnIdle {
+            assertEquals(listOf(1, 1), requests)
+            assertEquals(normalColor, labelColors[1])
+        }
         compose.onNodeWithContentDescription("Quiet").assertIsSelected()
         group.performTouchInput {
             swipe(Offset(width / 6f, height / 2f), Offset(width * 5f / 6f, height / 2f))
@@ -4240,6 +4747,7 @@ half4 main(half4 src, half4 dst) {
     fun roundPressWashTracksAStretchedButtonWithoutChangingTheRadialLight() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         val round = mutableStateOf(false)
+        val useWideWash = mutableStateOf(false)
         compose.setContent {
             val shader = remember { android.graphics.RuntimeShader(
                 io.github.neoruaa.glasmio.glass.NativePressGlowFunctions + io.github.neoruaa.glasmio.glass.PressMaskMain,
@@ -4247,8 +4755,9 @@ half4 main(half4 src, half4 dst) {
             val paint = remember(shader) { android.graphics.Paint().apply { this.shader = shader } }
             Canvas(Modifier.size(120.dp, 72.dp).testTag("stretched-press-wash")) {
                 val bounds = Rect(size.width * .1f, size.height * .15f, size.width * .9f, size.height * .85f)
+                val wash = LiquidContactCapsule(size, Rect(Offset.Zero, size)).takeIf { useWideWash.value }
                 io.github.neoruaa.glasmio.glass.configureNativePressGlow(shader, 1f, bounds.center, bounds,
-                    density, true, null, false, null, false, 0f, roundBounds = round.value)
+                    density, true, null, false, null, false, 0f, roundBounds = round.value, washCapsule = wash)
                 drawContext.canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint)
             }
         }
@@ -4262,6 +4771,145 @@ half4 main(half4 src, half4 dst) {
         assertTrue(ellipse[cornerX, cornerY].red < .01f)
         assertTrue(ellipse[(ellipse.width * .18f).toInt(), ellipse.height / 2].red > .9f)
         assertEquals(rectangle[cornerX, cornerY].green, ellipse[cornerX, cornerY].green, .01f)
+        compose.runOnIdle { useWideWash.value = true }
+        val wide = node.captureToImage().toPixelMap()
+        val outsideSource = (wide.width * .06f).toInt()
+        val centerY = wide.height / 2
+        assertTrue(ellipse[outsideSource, centerY].red < .01f)
+        assertTrue(wide[outsideSource, centerY].red > .9f)
+        assertTrue(wide[outsideSource, (wide.height * .06f).toInt()].red < .01f)
+        assertEquals(ellipse[outsideSource, centerY].green, wide[outsideSource, centerY].green, .01f)
+    }
+
+    @Test
+    fun mergedContactToolbarSharesTheWashButKeepsTheLightAtTheHeldButton() {
+        val separated = mutableStateOf(false)
+        lateinit var contact: BottomControlContact
+        compose.setContent {
+            GlasmioTheme(appearance = GlassAppearance(reduceTransparency = true)) {
+                GlasmioToolbarContactRow {
+                    contact = requireNotNull(LocalBottomControlContact.current)
+                    GlasmioToolbarActionGroup(style = if (separated.value) GlasmioToolbarActionStyle.Separated
+                        else GlasmioToolbarActionStyle.Merged) {
+                        repeat(3) { index ->
+                            GlasmioIconButton(onClick = {}, modifier = Modifier.testTag("contact-action-$index"),
+                                style = GlassSurfaceStyle.Navigation) {}
+                        }
+                    }
+                    GlasmioIconButton(onClick = {}, modifier = Modifier.testTag("contact-action-3"),
+                        style = GlassSurfaceStyle.Navigation) {}
+                }
+            }
+        }
+        fun checkPress(index: Int, sharedWash: Boolean) {
+            val button = compose.onNodeWithTag("contact-action-$index")
+            val bounds = button.fetchSemanticsNode().boundsInRoot
+            val centers = (0..3).map { compose.onNodeWithTag("contact-action-$it").fetchSemanticsNode().boundsInRoot.center }
+            button.performTouchInput { down(center) }
+            try {
+                compose.runOnIdle {
+                    val sample = requireNotNull(contact.sampledPressHighlight(Offset.Zero))
+                    val coordinates = requireNotNull(contact.coordinates)
+                    assertTrue(sample.highlight.glowProgress > 0f)
+                    assertTrue(bounds.contains(coordinates.localToRoot(sample.bounds.center)))
+                    assertTrue(sample.roundBounds)
+                    if (sharedWash) {
+                        val wash = requireNotNull(sample.washCapsule).bounds
+                        val washInRoot = Rect(coordinates.localToRoot(wash.topLeft), coordinates.localToRoot(wash.bottomRight))
+                        assertTrue((0..2).all { washInRoot.contains(centers[it]) })
+                        assertFalse(washInRoot.contains(centers[3]))
+                    } else {
+                        assertNull(sample.washCapsule)
+                    }
+                }
+            } finally {
+                button.performTouchInput { cancel() }
+            }
+        }
+        checkPress(0, sharedWash = true)
+        checkPress(3, sharedWash = false)
+        compose.runOnIdle { separated.value = true }
+        checkPress(1, sharedWash = false)
+        compose.runOnIdle { separated.value = false }
+        checkPress(2, sharedWash = true)
+    }
+
+    @Test
+    fun submenuRevealKeepsThePressedHeadingInsideItsOwnContour() {
+        val viewport = Size(224f, 64f)
+        val density = Density(1f)
+        val direction = LayoutDirection.Ltr
+        val reveal = MenuSurfaceReveal(
+            progress = .2f,
+            cornerRadius = 32.dp,
+            contentWidth = 220.dp,
+            surfaceOutset = 8.dp,
+            headingHeight = 40.dp,
+            headingOffset = (-6).dp,
+        )
+        val menuShape = RoundedRectangle(reveal.cornerRadius)
+        val viewportRegion = android.graphics.Region(0, 0, 224, 64)
+        fun region(outline: Outline, offset: Offset = Offset.Zero): android.graphics.Region {
+            val path = Path().apply { addOutline(outline); translate(offset) }
+            return android.graphics.Region().apply { setPath(path.asAndroidPath(), viewportRegion) }
+        }
+        val heading = region(com.kyant.shapes.Capsule().createOutline(Size(220f, 40f), direction, density), Offset(2f, -4f))
+        val oldClip = region(menuShape.createOutline(viewport, direction, density))
+        val newClip = region(reveal.contentClip(menuShape).createOutline(viewport, direction, density))
+        assertTrue(android.graphics.Region(heading).op(oldClip, android.graphics.Region.Op.DIFFERENCE))
+        assertFalse(android.graphics.Region(heading).op(newClip, android.graphics.Region.Op.DIFFERENCE))
+        assertFalse(newClip.contains(2, 62))
+    }
+
+    @Test
+    fun menuItemPressFadesToZeroWithoutReappearing() {
+        lateinit var highlight: InteractiveHighlight
+        compose.setContent { highlight = rememberMenuItemHighlight() }
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnIdle { highlight.startPress(Offset.Zero) }
+            compose.mainClock.advanceTimeBy(320)
+            compose.runOnIdle {
+                assertTrue(highlight.pressProgress > 0.9f)
+                highlight.endPress()
+            }
+            compose.mainClock.advanceTimeBy(64)
+            compose.runOnIdle { assertTrue(highlight.pressProgress > 0f) }
+            compose.mainClock.advanceTimeBy(144)
+            compose.runOnIdle { assertEquals(0f, highlight.pressProgress, 0f) }
+            compose.mainClock.advanceTimeBy(208)
+            compose.runOnIdle { assertEquals(0f, highlight.pressProgress, 0f) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun menuHandoffDoesNotReplaceGlassWithTheContactAnchorsForeground() {
+        val anchor = GlasmioMenuAnchorState()
+        val shared = mutableStateOf(false)
+        val row = "contact-menu-anchor"
+        compose.setContent {
+            GlasmioTheme(isDark = false, appearance = GlassAppearance(reduceTransparency = true)) {
+                GlasmioToolbarContactRow(Modifier.testTag(row), enabled = shared.value) {
+                    GlassSurface(Modifier.size(44.dp)) {}
+                    GlassSurface(Modifier.size(44.dp).glasmioMenuAnchor(anchor)) {}
+                }
+            }
+        }
+        compose.runOnIdle { requireNotNull(anchor.acquire()) }
+        compose.onNodeWithTag(row).captureToImage()
+        compose.runOnIdle {
+            assertTrue(anchor.portal?.renderedSource?.invoke() != null)
+            shared.value = true
+        }
+        compose.onNodeWithTag(row).captureToImage()
+        compose.runOnIdle {
+            assertTrue(anchor.sourceHasGlassBackground)
+            assertTrue(anchor.portal != null)
+            assertTrue(anchor.portal?.renderedSource?.invoke() == null)
+            anchor.release()
+        }
     }
 
     @Test
@@ -4583,8 +5231,7 @@ half4 main(half4 src, half4 dst) {
             val colors = palettes[paletteIndex.value]
             val selectedFilter = remember(colors) {
                 derivedStateOf {
-                    val compactTint = androidx.compose.ui.graphics.lerp(colors.accent, colors.content, progress.floatValue)
-                    ColorFilter.tint(androidx.compose.ui.graphics.lerp(compactTint, colors.content, press.floatValue))
+                    ColorFilter.tint(androidx.compose.ui.graphics.lerp(colors.accent, colors.content, press.floatValue))
                 }
             }
             val optimizedFilter = navigationLensSourceColorFilter(colors, selectedFilter)
@@ -4896,6 +5543,46 @@ half4 main(half4 src, half4 dst) {
     }
 
     @Test
+    fun selectedNavigationRetainsItsAccentDuringCompactMorph() {
+        val progress = mutableFloatStateOf(0f)
+        val style = mutableStateOf(GlasmioNavigationBarStyle.Portrait)
+        val selectedKey = mutableStateOf(library.key)
+        val colors = defaultGlassColors(false).copy(accent = Color.Magenta, content = Color.Black)
+        compose.setContent {
+            GlasmioTheme(isDark = false, colors = colors, appearance = GlassAppearance(reduceTransparency = true)) {
+                Box(Modifier.size(260.dp, 68.dp).background(Color.White).testTag("navigation-selection-color")) {
+                    GlasmioNavigationBar(
+                        items = listOf(library, GlasmioTabItem("home", "Home", SfSymbol.House)),
+                        selectedKey = selectedKey.value,
+                        onSelected = {}, onExpand = {}, compactProgress = progress,
+                        compactSize = CompactBottomControlSize, style = style.value,
+                        backdrop = emptyBackdrop(),
+                    )
+                }
+            }
+        }
+        val subject = compose.onNodeWithTag("navigation-selection-color")
+        fun hasAccent(): Boolean {
+            val pixels = subject.captureToImage().toPixelMap()
+            return (0 until pixels.height).any { y ->
+                (0 until pixels.width).any { x ->
+                    val pixel = pixels[x, y]
+                    minOf(pixel.red, pixel.blue) - pixel.green > .7f
+                }
+            }
+        }
+        for (barStyle in GlasmioNavigationBarStyle.entries) {
+            compose.runOnIdle { style.value = barStyle; selectedKey.value = library.key }
+            for (phase in listOf(0f, .5f, 1f, .5f, 0f)) {
+                compose.runOnIdle { progress.floatValue = phase }
+                assertTrue("$barStyle must retain the selected color at $phase", hasAccent())
+            }
+            compose.runOnIdle { selectedKey.value = "search"; progress.floatValue = 1f }
+            assertFalse("The compact fallback is not selected when Search owns selection", hasAccent())
+        }
+    }
+
+    @Test
     fun toolbarSeparationKeepsItsNativeMaterialOnTheMovingContour() {
         val progress = mutableFloatStateOf(0f)
         val drivenByStyle = mutableStateOf(false)
@@ -4909,8 +5596,19 @@ half4 main(half4 src, half4 dst) {
                 adaptiveColorScheme = false, reduceTransparency = opaque.value)) {
                 CompositionLocalProvider(LocalLayoutDirection provides direction.value) {
                     GlasmioBackdropHost(
+                        sampledContentClipped = true,
                         modifier = Modifier.size(300.dp, 160.dp).testTag("toolbar-separation-scene"),
-                        sampledContent = { Box(Modifier.fillMaxSize().background(background)) },
+                        sampledContent = {
+                            Canvas(Modifier.fillMaxSize()) {
+                                drawRect(background)
+                                if (drivenByStyle.value) {
+                                    drawLine(Color(0xFF7188BC), Offset(size.width * .42f, 0f),
+                                        Offset(size.width * .58f, size.height), strokeWidth = 2.dp.toPx())
+                                    drawRect(Color(0xFF4C5290), Offset(size.width * .61f, 0f),
+                                        Size(size.width * .39f, size.height))
+                                }
+                            }
+                        },
                         overlayContent = {
                             GlasmioToolbarActionGroup(Modifier.align(Alignment.Center),
                                 style = if (separated.value) GlasmioToolbarActionStyle.Separated
@@ -4983,6 +5681,19 @@ half4 main(half4 src, half4 dst) {
             val initial = scene.captureToImage().toPixelMap()
             val initialBounds = (0..2).map { compose.onNodeWithTag("separation-action-$it")
                 .fetchSemanticsNode().boundsInRoot }
+            val centerAction = compose.onNodeWithTag("separation-action-1")
+            fun captureHeldToolbar(): PixelMap {
+                centerAction.performTouchInput { down(center) }
+                return try {
+                    compose.mainClock.advanceTimeBy(700)
+                    compose.waitForIdle()
+                    scene.captureToImage().toPixelMap()
+                } finally {
+                    centerAction.performTouchInput { cancel() }
+                    compose.mainClock.advanceTimeBy(700)
+                }
+            }
+            val initialHeld = captureHeldToolbar()
             compose.runOnIdle { separated.value = true }
             compose.mainClock.advanceTimeBy(160)
             val intermediate = scene.captureToImage().toPixelMap()
@@ -5019,6 +5730,31 @@ half4 main(half4 src, half4 dst) {
             }
             assertTrue("Rapid retargeting and independent clicks must return to the original merged material",
                 roundTripError / (initial.width * initial.height) < 2.0 / 255.0)
+
+            val restoredHeld = captureHeldToolbar()
+            val sceneBounds = scene.fetchSemanticsNode().boundsInRoot
+            val toolbar = Rect(initialBounds.first().topLeft, initialBounds.last().bottomRight)
+                .translate(-sceneBounds.topLeft)
+            var pressChange = 0.0
+            var heldError = 0.0
+            for (y in toolbar.top.roundToInt() until toolbar.bottom.roundToInt()) {
+                for (x in toolbar.left.roundToInt() until toolbar.right.roundToInt()) {
+                    pressChange += error(initialHeld[x, y], initial[x, y])
+                    heldError += error(initialHeld[x, y], restoredHeld[x, y])
+                }
+            }
+            val area = toolbar.width * toolbar.height
+            assertTrue("The test must capture an active press", pressChange / area > 1.0 / 255.0)
+            assertTrue("The remerged toolbar must use the same held contour as the initial toolbar",
+                heldError / area < 2.0 / 255.0)
+            initialBounds.zipWithNext().forEach { (left, right) ->
+                val gap = ((left.right + right.left) * .5f - sceneBounds.left).roundToInt()
+                val top = (toolbar.top + toolbar.height * .25f).roundToInt()
+                val bottom = (toolbar.bottom - toolbar.height * .25f).roundToInt()
+                val seamError = (top until bottom).sumOf { y -> error(initialHeld[gap, y], restoredHeld[gap, y]).toDouble() }
+                assertTrue("The held glass must be continuous between adjacent actions",
+                    seamError / (bottom - top) < 3.0 / 255.0)
+            }
         } finally {
             compose.mainClock.autoAdvance = true
         }

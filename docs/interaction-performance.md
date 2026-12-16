@@ -4,7 +4,11 @@ Performance changes must preserve the perceived motion, live layout, glass depth
 
 ## Shader source lifetime
 
-`NativeControlLens` and `nativeAtlasNavigationFilter` retain immutable shader sources in the existing `BackdropEffectScopeImpl` resource store. RuntimeShader validation, uniform updates and RenderEffect snapshots still run for every effect update. Resources clear with the shader cache when the scope resets.
+`NativeControlLens`, `nativeAtlasNavigationFilter` and `sidebarGlass` retain immutable shader sources in the existing `BackdropEffectScopeImpl` resource store. Each effect update validates its program, writes live uniforms and snapshots the RenderEffect. Resources clear with the shader cache when the scope resets.
+
+Each mip kernel lazily builds up to four texture sources for its combinations of color decoding and linear sampling. All levels and surfaces using that kernel share the source text. Each level keeps its own shader, dimensions, weights and effect.
+
+Plain default-field materials retain endpoint uniforms only for the same shader instance, cache revision and bit-identical endpoint parameters. A single appearance still updates opacity. A mixed appearance updates both opacities and the mix. Custom fields, fill layers, tint matrices and source recipes invalidate this reuse.
 
 A reset scope hands its compiled programs to a per-thread `RuntimeShaderPool`, keyed by the complete source. A new scope that needs the same source takes one instead of compiling it again on the main thread; this happens on every push/pop that recreates the tab bar or header buttons. Before reuse every float and int uniform is written to zero, the state of a freshly compiled builder. Programs with a child other than `content`, color uniforms or declarations the linear parser does not recognize are never shared. Parse only when a program is reused, never while a scope detaches. Effects and paints created earlier keep their own uniform snapshots.
 
@@ -16,13 +20,19 @@ Control sources depend on their resting/small/tab/precomposed/color variants and
 
 Atlas sampling sources are initialized only for the selected layout, lookup capacity, sampler and color mode. Keep the fixed variant set and preserve the complete generated source.
 
+On API 36 and later, regular hardware atlases can use the same program for the optical pass, the full-resolution material and the stored pair. A negative output scale selects optical evaluation. Its output origin and size describe the crop in atlas pixels. A negative last level selects the stored pair, where both entries retain the same texel pitch. Take the optical RenderEffect snapshot before replacing its uniforms for completion. Always clear inactive shadow and tint inputs when the next surface has a different recipe.
+
+Each mip level snapshots the same mutable kernel builder after updating its own grid. The plain material uniform cache belongs to one shader identity and revision. Changes to an endpoint, the number of appearances or a different use of the builder require a full upload. The ordinary press mask omits the capsule field only when no capsule is supplied.
+
 Active Tab scene and consumer programs share their source across the held endpoint. At zero rest, the background transfer returns the original zero-body composition before reading the omitted blur plane. Keep the blur kernel, source uniforms and resting optical endpoint unchanged.
 
 Control scene composition passes the same-coordinate field, raw source and below-glass result through the background and portal stages. Displaced points evaluate their own field and source. Keep raw source and below-glass color distinct: background completion consumes the latter, while relative output uses the former. These are float values within one program, with no new storage or color conversion.
 
 Active built-in Tab consumers sample the already materialized scene instead of reconstructing its below-glass, background and portal colors. The scene producer retains those optical operations. The consumer retains seven spectral samples, relative output and highlights; a geometry-only background alpha preserves the ring and shadow around opaque captures, while transparent captures retain alpha recovery from the composed scene. This intentionally accepts the existing scene texture's precision and interpolation. The source-cache key includes the sampled-scene capability because a modifier can change its backdrop or layer callback without replacing its scope.
 
-Owned SDR active Tabs materialize the original continuous distance and normal field once per geometry into a private data plane. Scene and final consumers sample that plane without repeating the analytic field. Eligibility requires a hardware recording, scalar equal corners, unit sampling scale and the known Capsule or continuous shape. Its support includes displaced portal, spectral and highlight queries; unsupported geometry retains the analytic route. Treat field RGB as data, independently of the scene color codec. See the [field transport probes](../.local-research/performance/first-use-20261102/gpu-field-plane-candidate/probes/avd-result.json).
+The active Tab scene and final lens shaders evaluate the continuous contour at each sampled point from the lens dimensions and corner radii. Both use the same signed distance and surface normal for portal coverage, refraction and highlights. Equal positive corner radii use a shorter analytic shader. Other radii use the general contour. With a translucent backdrop, the scene and source can acquire different alpha when sampled on different grids. Recover relative alpha only within the face, its optical edges and the displaced portal’s sampling footprint. Outside those regions the lens contributes transparent pixels.
+
+On the OnePlus 12 (ColorOS 17), the old field probe read opaque RGB values at all six sample locations. At an exterior point the packed bytes represented +48 px, while the scene and final shaders both returned −980 px. A negative distance classifies the exterior as part of the lens. The reporter confirmed the visual fix on the same phone. See the [device log](https://gist.github.com/Zennmn/999a307e73678b99db825e8da2af3be9/161fafb1464683011365b25c8d011a6dd7bb4907) and [issue confirmation](https://github.com/NEORUAA/Glasmio/issues/11#issuecomment-7364145317).
 
 Tab and segmented-control extraction sources omit the unreachable SmallVariant warp before compilation. The switch and slider retain their warp and mask. Owned SDR extraction uses one clamped hardware-linear lookup; managed extraction retains decode-before-interpolate sampling.
 
@@ -34,6 +44,14 @@ live capture -> Gaussian H/V -> scene image -> spectral lens output
                                   +--- sampled once --+
 ```
 
+## Path clips and scrolling
+
+`GlasmioCard` and framed groups can retain the clipped content in a bounded offscreen layer while it moves. Sheet materials sample a moving backdrop and use direct clips, as do virtual rows, custom group shapes and oversized groups. Fill-only tracks draw the capsule directly.
+
+For `Capsule` and `RoundedRectangularShape`, Float rounding at tangent junctions can give a convex path a tiny inward turn. `createSkiaConvexOutline` moves those points outward by at most 0.001 px and uses the result only if the platform verifies convexity. The backdrop, foreground clip and highlights share the outline through `ShapeProvider`. Contact and navigation unions keep their original paths.
+
+`LiquidMenuNativeField` caches solved navigation contours for repeated geometry. The LRU budget covers 1 MiB of geometry and vertex data. The scroll hint retargets its spring outside composition. The page rebound uses the unconsumed velocity after nested scrolling has completed, preserving the distances requested by snap flings.
+
 ## Capture and effect ownership
 
 `layerBackdrop(backdrop)` retains independent visible and capture draws, including content that reads `drawContext.graphicsLayer`. The explicit `layerBackdrop(backdrop, reuseContent = true)` overload may record content once and replay that live display list only when the capture uses the default callback **by identity**, its public `GraphicsLayer` has exactly one attached recording owner, and the layer preserves ordinary content drawing. Recheck ownership and properties after recording: a drawing callback can mutate the public layer. Custom captures, shared layers, clipping, transforms, opacity, filters and non-default blending retain direct visible drawing followed by independent capture. Opt in only for content audited to draw identically in both scopes. Preserve ancestor transforms, overflow and destination blending in both paths.
@@ -41,6 +59,8 @@ live capture -> Gaussian H/V -> scene image -> spectral lens output
 A moved `DrawBackdropNode` keeps its source recordings when their recording signature is unchanged. A `LayerBackdrop` signature is its source-to-consumer matrix. A `sampledColor` host marks its layer `fillsBoundsUniformly`, and for axis-aligned transforms its signature lists only the fill edges inside the consumer's padded region. The region is the padded base capture, plus the material output when no texture is materialized. Equal signatures record identical pixels, so HWUI reuses the filtered layers instead of repeating every pass. Combined sources compare every member, and the auxiliary plane is included. Unknown sources, unfiltered layers, standalone luminance probes, sample bounds and custom backdrop callbacks return no signature and record after every move as before. The luminance source and probe derive from the same recording and remain eligible. Keep the region at least as large as every source recording: an underestimated region would reuse pixels that changed. Mark a layer uniform only when its owner records exactly one color over its bounds. See the [Controls comparison](../.local-research/perf-20261105/README.md).
 
 Source-observer dispatch retains a membership snapshot. Rebuild it when observers attach or detach, preserving notification order and safe removal during callbacks.
+
+The default `LayerBackdrop` capture without an auxiliary plane can re-record just its private base while replaying the live mip and packing nodes. Preserve the first tile and packing callbacks for arbitrary captures, including ones that mutate the recording layer. Changing the grid, hardware recording context or source support invalidates reuse.
 
 `NativeGlassMipAtlas` retains Compose wrappers for its immutable Android `RenderEffect` instances. Source-only redraws reuse those wrappers instead of replacing unchanged RenderNode filters. Keep compatibility producers lazy, preserve every pass and texture barrier, and create new wrappers with a new atlas/filter snapshot.
 
@@ -74,6 +94,10 @@ The fixed tint-mask Bezier uses four clamped Newton iterations instead of twelve
 
 ## Native field arithmetic
 
+Menu convolution needs one padded row and a rolling window of `2 * radius + 1` horizontally filtered rows. Resolve a row as soon as its lower halo arrives, then reuse its oldest input slot. The padded row doubles as the vertical output before normalization. Keep the original sample lattice and the center-first order of symmetric pairs on both axes.
+
+Navigation contact fields compare four adjacent cells together on ARM64. Preserve the first winning edge on ties, including at exact vertices. The three grid buckets keep independent textures and generations. They share one synchronous FP16 upload buffer per container. See the [field comparison](../.local-research/field-performance-20261213/).
+
 The AArch64 field blur processes independent lanes with NEON while retaining the scalar Float32 tap order. Keep `-ffp-contract=off`, exact square roots and division, the normal-length threshold, scalar remainder handling and the portable fallback. Do not introduce reciprocal estimates, fused operations, fewer taps, coarser fields or changed contour tolerances. This path is architecture-specific arithmetic, not an emulator renderer policy.
 
 Navigation union paths keep the result of the 20-step bisection for every contour root. `RootSearch` reaches it with fewer field evaluations: a hinted window and a safeguarded Illinois iteration enclose the sign change, then the bisection is replayed and only midpoints within the rounding-noise band (`kNavigationFieldNoise`) around that bracket are evaluated. Misaligned capsules, grazing rays near an endpoint and any evaluation that contradicts monotonicity run the plain bisection. On AArch64, four searches share one NEON field evaluation whose lanes repeat the scalar operations, comparisons and NaN rules. The native side returns closed contours in a float array that Kotlin replays into the `Path`. Changes must keep the emitted contours byte-identical to the plain bisection on both the NEON and scalar paths. Raising the noise band only costs evaluations; lowering it below the observed rounding noise breaks the replay. See the [navigation path probes](../.local-research/perf-20261104/navpath/) (`pcompare.sh`, `fuzz.cpp`, `harness_real.cpp`).
@@ -82,9 +106,15 @@ Subdivision roots that are never emitted only decide whether a chord is accepted
 
 ## Composition and measurement
 
+Top tabs reuse label widths, offsets and centers for the same measured widths, density and available space. Header placement reads both endpoints during tracking and the current owner while settling. Keep the previous origin for outgoing groups.
+
+Adaptive segmented controls locate the two visible neighbors in one scan, using the live cell bounds and the original item indices for interpolation. Rebuild the spring list in its original order and check running state on every update. See the [component geometry comparison](../.local-research/component-performance-20261213/).
+
 Live palettes, semantic foregrounds and material contexts use tracked composition locals. Propagate every value change to actual readers while allowing unrelated application content to remain composed. Keep luminance ownership, callbacks, animation clocks and material interpolation unchanged.
 
-Sheet dialog attributes depend on the window and dark-mode policy; apply them when those keys change. Sheet offset and glass fraction still drive their existing layout and rendering paths.
+On API 36 and later, sheet and menu windows follow the presenting window's color mode and requested HDR headroom. This keeps a live source drawn across the window boundary in the same working space. Sheet cells read animated vibrancy in drawing. Composition observes the fully vibrant and opaque boundaries, and palette readers still receive the interpolated table color. The layout uses the current detent height throughout a drag.
+
+The paired menu shader first snapshots the regular pyramid and then reads the packed original and optical images. An empty transition extent selects the original unwarped material at handoff. The output inset shifts the raster origin and the layer placement in opposite directions. Retain the source coordinates, the complete logical clip, both spectral extremes and the original field precision. See the [cold Release comparison](../.local-research/cold-20261213/comparison.md).
 
 Cascading-menu width remains measured during composition with the current collections and text styles. Let `TextMeasurer` revalidate its own cache when asynchronously resolved fonts change; title/style keys alone do not cover that invalidation. Preserve the original measurement constraints and width formula.
 
@@ -104,9 +134,11 @@ Explicit `noinline` boundaries on atlas samplers or control-scene functions did 
 
 A header-sized saveLayer for the scroll-edge content fade was evaluated and rejected. Drawing below the band directly rounds once instead of through the 8-bit offscreen, which changes text edges by up to three levels. Restricting continuous-corner card clips to their corner bands replayed content three times without a GPU gain. Neither is part of the implementation; see the [Controls comparison](../.local-research/perf-20261105/README.md).
 
-Three attempts to reduce the button-section cost were rejected. Wrapping cards and grouped lists in offscreen layers to keep their clip masks in layer space ran slower (RenderThread p50 9.5 to 10.9 ms, GPU 14.1 to 15.9 ms) and changed glass inside the cards by one level through the extra 8-bit composite. Rendering header captures through an independent `HardwareRenderer` snapshot differed by up to 40 levels because of its different color mode, was unstable between snapshots and disturbed the main window's RenderNode state. A shared top-strip layer for both header buttons still referenced the page once per consumer and added a layer (RenderThread 8.6 to 9.7 ms). Sharing one sampling and mip chain between the two buttons is also not pixel-identical, because their capture grids diverge from the second mip level.
+Three attempts to reduce the button-section cost were rejected. Wrapping cards and grouped lists in offscreen layers to keep their clip masks in layer space ran slower (RenderThread p50 9.5 to 10.9 ms, GPU 14.1 to 15.9 ms) and changed glass inside the cards by one level through the extra 8-bit composite. That experiment predates the bounded layers, convexity correction and direct capsule fills described under [Path clips and scrolling](#path-clips-and-scrolling). Rendering header captures through an independent `HardwareRenderer` snapshot differed by up to 40 levels because of its different color mode, was unstable between snapshots and disturbed the main window's RenderNode state. A shared top-strip layer for both header buttons still referenced the page once per consumer and added a layer (RenderThread 8.6 to 9.7 ms). Sharing one sampling and mip chain between the two buttons is also not pixel-identical, because their capture grids diverge from the second mip level.
 
 A calibrated five-level Compute13Tap pyramid for progressive blur on opaque page backgrounds was also reverted. Materials return scrolling increased all RenderThread CPU per frame from 15.41 to 17.05 ms and whole cold pipeline creation from 2562 to 2828 ms on the AVD. Fewer samples did not offset the extra atlas/layer passes. The original two-axis Gaussian remains; see the [progressive mip experiment](../.local-research/performance/renderer-20261106/progressive-mip-candidate/RESULTS.md).
+
+Small controls with weak rim blur keep full-rate optical evaluation. In the [MIX Flip 2 comparison](../.local-research/pr-review-22-24/), evaluating these rims at the capture resolution softened high-contrast reflections and gave little additional improvement on the Controls page.
 
 Do not defer all effect invalidation to drawing: `nativeMaterialCompleted` changes the owning layout layer's clip and compositing strategy. A path clip may already be recorded before the draw callback runs, so a draw-time update can leave the first frame using the previous material's clipping.
 
@@ -117,6 +149,12 @@ Use ADB for device control and Perfetto FrameTimeline as the primary frame measu
 Verify the target package, UID, PID and window before attributing frames. MeiloX uses the `com.netease.cloudmusic` process alias; a process-name match alone can select another installed app. The unmodified androidperf 0.2.1 collector cannot handle this safely and attempts a heap dump after recording, so it is not part of the formal benchmark. Its gfxinfo-derived FPS and automatic jank summary do not replace actual presentation measurements.
 
 Report all-frame long-latency shares, p95/p99, deadline misses and actual presentation gaps. Keep app SurfaceFrame latency, display presentation intervals and scheduled CPU time distinct. A layer's low buffer production rate can include stationary or obscured content; call it animation FPS only when continued visual motion is established. Include cold startup and route preparation in the whole sequence, with interaction phases also reported separately. Preserve per-window attribution for sheets and menus.
+
+For Tab lens changes, alternate optimized Demo builds on the same device. Press the selected Materials tab, release it and drag to the adjacent tab and back before releasing so all builds render the same page. Measure first use separately from repeated gestures. The navigation rendering tests check the compact raw/scene atlas, two Gaussian passes at partial lift and zero at full lift, exterior pixels over opaque and translucent backgrounds, and displaced content near the optical edge.
+
+On the OPPO Pad mini at 120 Hz, v0.1.5 and the analytic contour produced 3,491 and 3,493 warm app SurfaceFrames. P95/P99 were 12.92/14.29 ms and 12.78/14.04 ms respectively. App deadline misses were 0 and 1. During continuous dragging the actual presentation interval P95 was 8.33 ms on both builds. Application frame start to presentation P95 was 32.23 and 32.22 ms. See the [warm traces and per-gesture results](../.local-research/android/issue-11/closure-performance/frame-timeline.md).
+
+Across two fresh installs per build, the first transition from Home to Materials still missed nine app deadlines per build. The slowest frames took 112 and 109 ms. The first subsequent press, release and drag completed with zero app deadline misses on both builds. See the [first-install comparison](../.local-research/android/issue-11/closure-performance/frame-timeline-cold.md).
 
 ## Evidence
 
