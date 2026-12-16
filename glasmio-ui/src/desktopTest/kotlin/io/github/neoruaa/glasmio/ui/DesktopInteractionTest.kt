@@ -3,6 +3,13 @@ package io.github.neoruaa.glasmio.ui
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -26,6 +33,24 @@ class DesktopInteractionTest {
         assertEquals(12f, desktopSliderTarget(Key.MoveEnd, true, 0f, range))
         assertEquals(12f, desktopSliderTarget(Key.DirectionUp, true, 11f, range))
         assertEquals(-60f, desktopSliderTarget(Key.DirectionDown, false, -59f, range))
+    }
+
+    @Test fun rotatedPopoverStaysWithinClientCoordinatesAndPointsTowardAnchor() {
+        val size = Size(218f, 118f)
+        for (side in AnchoredSide.entries) {
+            val placement = AnchoredPlacement(IntRect(0, 0, 200, 100), side, IntOffset(100, 50))
+            val shape = PopoverShape(placement, 18.dp, 9.dp, 40)
+            val outline = shape.createOutline(size, LayoutDirection.Ltr, Density(1f)) as Outline.Generic
+            val bounds = outline.path.getBounds()
+            assertTrue(bounds.left >= -1f && bounds.top >= -1f &&
+                bounds.right <= size.width + 1f && bounds.bottom <= size.height + 1f, "$side $bounds")
+            assertTrue(when (side) {
+                AnchoredSide.Above -> bounds.bottom > size.height - 4f
+                AnchoredSide.Below -> bounds.top < 4f
+                AnchoredSide.Left -> bounds.right > size.width - 4f
+                AnchoredSide.Right -> bounds.left < 4f
+            }, "$side $bounds")
+        }
     }
 
     @Test fun tapbacksUseRealAnimatedWebpAndRetainIndependentFrames() = runBlocking {

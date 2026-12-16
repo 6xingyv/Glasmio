@@ -28,7 +28,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.skiaCanvas
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.skiaPaint
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
@@ -112,17 +113,16 @@ private fun rememberControlLensFallback(): Backdrop {
 
 @Composable
 internal fun rememberControlLensColorBackdrop(fill: Color): Backdrop {
-    val paint: DrawScope.() -> Unit = remember(fill) { { drawControlLensFill(fill) } }
-    return rememberCanvasBackdrop(paint)
+    val paint = remember { Paint() }
+    val draw: DrawScope.() -> Unit = remember(fill, paint) { { drawControlLensFill(paint, fill) } }
+    return rememberCanvasBackdrop(draw)
 }
 
-private fun DrawScope.drawControlLensFill(fill: Color, blendMode: BlendMode = BlendMode.SrcOver) {
+private fun DrawScope.drawControlLensFill(paint: Paint, fill: Color, blendMode: BlendMode = BlendMode.SrcOver) {
     // Skia drawPaint fills the exact clip including any translated overscan outside the node.
-    val paint = androidx.compose.ui.graphics.Paint().apply {
-        color = fill
-        this.blendMode = blendMode
-    }
-    drawContext.canvas.nativeCanvas.drawPaint(paint.skiaPaint)
+    paint.color = fill
+    paint.blendMode = blendMode
+    drawContext.canvas.skiaCanvas.drawPaint(paint.skiaPaint)
 }
 
 @Composable
@@ -159,6 +159,7 @@ private class ControlLensBackground(
     private var transformMatrix: Matrix? = null
     private var roundedPath: Path? = null
     private var roundedBounds: RoundRect? = null
+    private val fillPaint = Paint()
 
     override val isCoordinatesDependent: Boolean get() = true
 
@@ -169,7 +170,7 @@ private class ControlLensBackground(
         val replacesParent = fill != Color.Unspecified && fill.alpha == 1f && captureBlendMode == BlendMode.SrcOver
         if (!replacesParent) with(parent) { drawBackdrop(density, coordinates, layerBlock) }
         if (fill != Color.Unspecified) {
-            drawControlLensFill(fill, captureBlendMode)
+            drawControlLensFill(fillPaint, fill, captureBlendMode)
             return
         }
         val source = this@ControlLensBackground.coordinates?.takeIf { it.isAttached } ?: return

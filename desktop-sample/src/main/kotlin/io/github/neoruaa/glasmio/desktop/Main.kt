@@ -27,6 +27,10 @@ import io.github.neoruaa.glasmio.core.GlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.preference.GlasmioEditTextPreference
 import io.github.neoruaa.glasmio.preference.GlasmioListPreference
 import io.github.neoruaa.glasmio.preference.GlasmioSwitchPreference
@@ -66,7 +70,8 @@ fun Studio() {
     ) {
         // Preference dialogs need a stable parent, outside the scrolled live glass preview.
         GlasmioBackdropHost(sampledColor = LocalGlassColors.current.groupedBackground, modifier = Modifier.fillMaxSize()) {
-            GlasmioScaffold { padding ->
+            val page = rememberLayerBackdrop()
+            GlasmioScaffold(Modifier.layerBackdrop(page, reuseContent = true).trackBackdropPosition(page)) { padding ->
                 Column(
                     Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 28.dp),
@@ -112,29 +117,32 @@ fun Studio() {
                             }
                         },
                     )
-                    GlasmioGroupedList(width) {
-                        GlasmioListPreference(
-                            title = { Text("Palette") },
-                            values = Palette.entries,
-                            selectedValue = palette,
-                            valueText = { it.name },
-                            onValueSelected = { palette = it },
-                            showTopSeparator = false,
-                        )
-                        GlasmioEditTextPreference(
-                            title = { Text("Title") }, value = title, onValueChange = { title = it.trim() },
-                            isInputValid = { it.isNotBlank() && it.length <= 40 },
-                        )
-                        GlasmioSwitchPreference(
-                            title = { Text("Dark mode") }, checked = dark,
-                            onCheckedChange = { dark = it }, rowClickable = true,
-                            switchContentDescription = "Dark mode",
-                        )
-                        GlasmioSwitchPreference(
-                            title = { Text("Reduce transparency") }, checked = reduced,
-                            onCheckedChange = { reduced = it }, rowClickable = true,
-                            switchContentDescription = "Reduce transparency",
-                        )
+                    // Only modal dialogs sample the page. Never feed this capture back into its own source.
+                    CompositionLocalProvider(LocalBlurBackdrop provides page) {
+                        GlasmioGroupedList(width) {
+                            GlasmioListPreference(
+                                title = { Text("Palette") },
+                                values = Palette.entries,
+                                selectedValue = palette,
+                                valueText = { it.name },
+                                onValueSelected = { palette = it },
+                                showTopSeparator = false,
+                            )
+                            GlasmioEditTextPreference(
+                                title = { Text("Title") }, value = title, onValueChange = { title = it.trim() },
+                                isInputValid = { it.isNotBlank() && it.length <= 40 },
+                            )
+                            GlasmioSwitchPreference(
+                                title = { Text("Dark mode") }, checked = dark,
+                                onCheckedChange = { dark = it }, rowClickable = true,
+                                switchContentDescription = "Dark mode",
+                            )
+                            GlasmioSwitchPreference(
+                                title = { Text("Reduce transparency") }, checked = reduced,
+                                onCheckedChange = { reduced = it }, rowClickable = true,
+                                switchContentDescription = "Reduce transparency",
+                            )
+                        }
                     }
                     GlasmioBackdropHost(
                         sampledColor = LocalGlassColors.current.groupedBackground,
