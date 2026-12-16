@@ -22,7 +22,7 @@ file in `src/desktopMain/kotlin` replaces only the matching relative path.
 Platform-only exclusions are listed explicitly in the corresponding desktop
 module's build file. Follow upstream changes in both copies of shadowed files.
 Tests live in `src/desktopTest/kotlin`; portable upstream unit suites are also
-included for core, UI and scaffold. Classpath resources come from
+included for core, glass, UI and scaffold. Classpath resources come from
 `src/desktopMain/resources` and the existing UI/icon drawable directories.
 
 Core uses the same theme, typography and shapes. Desktop probes Skia runtime

@@ -6,3 +6,4 @@ dependencies {
 kotlin.sourceSets.getByName("main").kotlin.exclude(
     "**/DetachedBackdropCapture.kt", "**/DetachedSharedBackdrop.kt", "**/render/GlassDynamicRange.kt",
 )
+kotlin.sourceSets.getByName("test").kotlin.srcDir(rootDir.parentFile.resolve("glasmio-glass/src/test/java"))
