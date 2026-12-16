@@ -15,6 +15,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +48,7 @@ internal data class SfComposeGlyph(
     val inkHeightEm: Float,
     val inkCenterOffsetXEm: Float,
     val inkCenterOffsetYEm: Float,
+    val staticOutline: () -> androidx.compose.ui.graphics.Path,
 )
 
 // Keep warm icons available during composition without extending the store's large path caches.
@@ -127,6 +129,7 @@ private fun SymbolInstance.withInkMetrics(): SfComposeGlyph? {
     return SfComposeGlyph(
         this, ink.width() / unitsPerEm, ink.height() / unitsPerEm,
         (ink.centerX() - metricCenterX) / unitsPerEm, (metricCenterY - ink.centerY()) / unitsPerEm,
+        { visibleMonochromeOutline() },
     )
 }
 
@@ -163,6 +166,30 @@ private fun SymbolInstance.visibleMonochromeBounds(): RectF {
         if (!visible.op(node.path, op)) return mode.inkBounds
     }
     return com.nevoit.sfcompose.symbols.symbolPathBounds(visible)
+}
+
+/** Visible monochrome outline in font units, used for application-specific surface shading. */
+@Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+private fun SymbolInstance.visibleMonochromeOutline(): androidx.compose.ui.graphics.Path {
+    val monochrome = SymbolRenderingMode.Monochrome
+    val outline = Path()
+    for (node in prepared.mode(monochrome).layers) {
+        val style = node.style(monochrome)
+        val opacity = if (style.native) style.materialOpacity else style.opacity.toFloat() / 100f
+        if (style.clearBehind || (style.erases && opacity >= 1f)) outline.op(node.path, Path.Op.DIFFERENCE)
+        if (opacity > 0f && !style.erases) outline.op(node.path, Path.Op.UNION)
+    }
+    outline.transform(android.graphics.Matrix().apply { setScale(1f, -1f) })
+    return androidx.compose.ui.graphics.Path().apply {
+        addPath(outline.asComposePath())
+    }
+}
+
+/** Requests the same packed static SFCompose asset rendered by [SfIcon]. */
+@Composable
+fun rememberSfComposeOutline(name: String): androidx.compose.ui.graphics.Path? {
+    val glyph = rememberSfComposeGlyph(name, FontWeight.Normal, "'ss16' 1") ?: return null
+    return remember(glyph) { glyph.staticOutline() }
 }
 
 @Composable

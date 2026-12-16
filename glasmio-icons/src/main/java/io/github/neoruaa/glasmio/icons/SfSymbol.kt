@@ -4,6 +4,7 @@ import androidx.annotation.RestrictTo
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
@@ -247,7 +248,7 @@ private fun SfIconContent(
             measureInk = alignInkToStart,
         )
     } else null
-    if (nativeGlyph == null) {
+    if (nativeGlyph == null && !systemName.startsWith("private:")) {
         val resolver = LocalGlasmioIconResolver.current
         if (resolver !== MaterialGlasmioIconResolver) {
             resolver.resolve(systemName)?.let { customIcon ->
@@ -260,6 +261,13 @@ private fun SfIconContent(
     val vector = if (variableWeight != null && nativeGlyph != null) null
     else rememberSfComposeGlyph(systemName, iconWeight, features, keepPreviousWeight = variableWeight != null)
     if (vector == null && nativeGlyph == null) {
+        // Show no substitute outline while the opt-in private data is loading.
+        if (systemName.startsWith("private:")) {
+            Box(modifier.size(size).clearAndSetSemantics {
+                if (contentDescription != null) this.contentDescription = contentDescription
+            })
+            return
+        }
         GlasmioResolvedIcon(MaterialGlasmioIconResolver.resolve(systemName), contentDescription, modifier,
             tint, size, mirrorInLayout, alignInkToStart)
         return

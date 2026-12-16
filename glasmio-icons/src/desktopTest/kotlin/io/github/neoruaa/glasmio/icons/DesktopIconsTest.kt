@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 class DesktopIconsTest {
     @Test fun catalogAndTypedFallbacksAgree() {
         for (symbol in SfSymbol.entries) {
-            assertEquals(symbol.codePoint, SfSymbolCatalog.codePointOrNull(symbol.systemName))
+            assertEquals(symbol.codePoint.takeIf { it >= 0 }, SfSymbolCatalog.codePointOrNull(symbol.systemName))
             assertTrue(MaterialGlasmioIconResolver.resolve(symbol.systemName).root.size > 0)
         }
         assertNull(SfSymbolCatalog.codePointOrNull("no.such.glasmio.symbol"))

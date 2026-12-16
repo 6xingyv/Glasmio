@@ -5,6 +5,7 @@ import androidx.annotation.RestrictTo
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
@@ -240,6 +241,13 @@ private fun SfIconContent(
                 if (isolate) drawContext.canvas.restore()
             }
         }
+        return
+    }
+    // A private request must not render a different, public icon while loading.
+    if (systemName.startsWith("private:")) {
+        Box(modifier.size(size).clearAndSetSemantics {
+            if (contentDescription != null) this.contentDescription = contentDescription
+        })
         return
     }
     val baseTypeface = LocalGlasmioSymbolTypeface.current

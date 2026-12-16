@@ -19,7 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Static monochrome outlines from the same packed SFCompose assets used by Android. */
-internal data class PackedGlyph(val layers: List<GlyphLayer>, val bounds: Rect, val upm: Float)
+internal data class PackedGlyph(val layers: List<GlyphLayer>, val bounds: Rect, val upm: Float, val outline: Path)
 internal data class GlyphLayer(val path: Path, val opacity: Float, val clears: Boolean)
 
 @Composable
@@ -124,7 +124,7 @@ internal fun loadPackedSfComposeGlyph(key: GlyphKey): PackedGlyph? {
     val bounds = ink.getBounds()
     val upm = data.getDouble("upm").toFloat()
     if (bounds.isEmpty || upm <= 0f) return null
-    return PackedGlyph(layers, bounds, upm).also { packedGlyphs.put(key, it) }
+    return PackedGlyph(layers, bounds, upm, ink).also { packedGlyphs.put(key, it) }
 }
 
 private fun JSONArray.objects() = List(length(), ::getJSONObject)
@@ -220,3 +220,8 @@ private class Shards(private val prefix: String) {
         return variant?.optString("asset", "")?.takeIf { it.isNotEmpty() && it != "null" }?.let(::json) ?: data
     }
 }
+
+/** Requests the same packed static SFCompose asset rendered by [SfIcon]. */
+@Composable
+fun rememberSfComposeOutline(name: String): Path? =
+    rememberPackedSfComposeGlyph(name, FontWeight.Normal, "'ss16' 1")?.outline

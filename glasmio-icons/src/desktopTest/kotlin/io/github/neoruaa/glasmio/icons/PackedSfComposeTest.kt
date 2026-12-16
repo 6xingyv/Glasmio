@@ -3,7 +3,8 @@ package io.github.neoruaa.glasmio.icons
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import kotlin.test.Test
-import kotlin.test.assertNotEquals
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -33,7 +34,6 @@ class PackedSfComposeTest {
         )
         val home = glyph("private:home")
         val selected = glyph("private:home.fill")
-        assertNotEquals(home.layers.map { it.path.getBounds() to it.clears },
-            selected.layers.map { it.path.getBounds() to it.clears })
+        assertTrue(!Path.combine(PathOperation.Xor, home.outline, selected.outline).isEmpty)
     }
 }
