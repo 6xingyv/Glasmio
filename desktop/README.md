@@ -43,6 +43,12 @@ The Android publishing pipeline and release coordinates have not been changed.
 * Navigation uses the same Miuix Navigation3 UI fork as Android. Do not mix
   it with the stock Navigation3 UI jar: both define classes in the same
   namespace, with different transition and back-handler APIs.
-* Contact geometry has a Kotlin implementation. Three existing tests explicitly
-  exercise the optional host JNI fast path and skip when
-  `glasmio_liquid_menu_sdf` is absent. No JNI build is required for the sample.
+* Contact geometry uses the Kotlin implementation by default, including in
+  the sample. The desktop distribution does not build, load by default or ship
+  `glasmio_liquid_menu_sdf`. An externally built host version of the Android
+  JNI accelerator is unsupported. For development only, enabling it requires
+  `-Dio.github.neoruaa.glasmio.enableExperimentalJni=true` **on the application
+  JVM** and a matching host library. Three upstream tests skip without that
+  accelerator. Its raw-field test expects a negative sentinel for empty
+  exterior cells, while the current native code resolves it to a positive
+  distance, as does the Kotlin drawing path.

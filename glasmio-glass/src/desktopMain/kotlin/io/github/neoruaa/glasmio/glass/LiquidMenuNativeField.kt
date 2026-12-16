@@ -5,9 +5,11 @@ import androidx.collection.LruCache
 import androidx.compose.ui.graphics.Path
 import java.nio.ByteBuffer
 
-/** Native numerical fast path; local JVM tests retain the identical Kotlin reference. */
+/** Use Kotlin unless a developer explicitly selects a matching host JNI build. */
 object LiquidMenuNativeField {
-    private val available = runCatching { System.loadLibrary("glasmio_liquid_menu_sdf") }.isSuccess
+    private val available =
+        java.lang.Boolean.getBoolean("io.github.neoruaa.glasmio.enableExperimentalJni") &&
+            runCatching { System.loadLibrary("glasmio_liquid_menu_sdf") }.isSuccess
 
     fun warmUp(): Boolean = available
 
