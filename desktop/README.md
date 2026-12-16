@@ -1,7 +1,7 @@
 # Glasmio for Compose Desktop
 
-From the checkout root with a JDK 21 or newer, a desktop font and a graphical
-session for the sample:
+From the checkout root with a JDK 21 or newer, Python 3 for icon packaging,
+a desktop font, and a graphical session for the sample:
 
 ```sh
 ./gradlew -p desktop clean build
@@ -28,9 +28,13 @@ included for core, glass, UI and scaffold. Classpath resources come from
 Core uses the same theme, typography and shapes. Desktop probes Skia runtime
 shaders and needs no Android-specific cutout repair. Pass an optional
 `org.jetbrains.skia.Typeface` to `GlasmioIconProvider` for host-owned symbol
-outlines; keep it alive while in use. Missing glyphs use the host resolver,
-then Material vectors, not the Android SFCompose asset renderer. The catalog
-maps names to code points, not guaranteed glyph coverage.
+outlines; keep it alive while in use. The primary static monochrome icon path
+reads the same selected SFCompose shards as Android and draws them in Compose
+Desktop/Skia without the Android AAR. The host font and Material vectors are
+fallbacks for names or features not available in the packed public catalog.
+When built inside Bell, only `private:home` and `private:home.fill` are selected
+from the separate SFCompose private catalog. See [third-party notices](../THIRD_PARTY_NOTICES.md)
+before redistributing an app containing those assets.
 
 Use `./gradlew -p desktop :desktop-sample:installDist` for a runnable host
 distribution with dependencies. The individual library jars are not fat jars.

@@ -24,6 +24,11 @@ The static SFCompose symbol geometry, layers, and metadata packaged in
 to these assets and their redistribution. See [SFCompose's third-party
 notices](https://github.com/Nevodev/SFCompose/blob/4e37eea0b40bb5443bf104d2bc637e706b73a8ad/THIRD_PARTY_NOTICES.md).
 
+Bell's source build additionally selects the two private Home symbol variants
+from `sfcompose-catalog-private`. These paths originate in CoreGlyphsPrivate
+and retain the original applicable terms. The renderer's Apache-2.0 license
+does not grant rights to redistribute the imported public or private geometry.
+
 ## Tapback artwork
 
 The six `glasmio-ui/src/main/res/drawable-nodpi/glasmio_tapback_*.webp` resources
