@@ -60,8 +60,14 @@ abstract class PackageSfComposeAssets @Inject constructor(
 }
 
 val hostBuild = gradle.parent?.rootProject ?: rootProject
+// A vendored Bell APK must not bundle the entire symbol catalog. An explicit
+// sourceRoots still wins (the empty string requests the complete catalog).
+val bellSources = if (hostBuild.name == "Bell" && hostBuild.file("vendor/Glasmio/glasmio-icons") == projectDir) {
+    listOf("shared/src", "android-app/src", "core/domain/src", "core/data/src", "core/playback/src")
+        .map(hostBuild::file).filter { it.isDirectory }
+} else emptyList()
 val hostSources = hostBuild.providers.gradleProperty("glasmio.sfcompose.sourceRoots").orNull
-    ?.split(File.pathSeparator)?.filter(String::isNotBlank).orEmpty().map(hostBuild::file)
+    ?.split(File.pathSeparator)?.filter(String::isNotBlank)?.map(hostBuild::file) ?: bellSources
 val retainedSymbols = hostBuild.providers.gradleProperty("glasmio.sfcompose.keep").orNull
     ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
 val componentSources = rootProject.subprojects.filter { it.name.startsWith("glasmio-") }
