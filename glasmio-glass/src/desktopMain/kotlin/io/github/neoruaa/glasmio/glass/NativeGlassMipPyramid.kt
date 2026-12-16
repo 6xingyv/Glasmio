@@ -1,6 +1,8 @@
 // Desktop adaptation: Compose/Skia rendering and immutable filter snapshots.
 package io.github.neoruaa.glasmio.glass
 
+import io.github.neoruaa.glasmio.glass.render.internal.DesktopGlassLayers
+
 import org.jetbrains.skia.ImageFilter
 import io.github.neoruaa.glasmio.glass.render.skiaEffect
 import io.github.neoruaa.glasmio.glass.render.SkiaProgram
@@ -392,6 +394,7 @@ internal class RetainedBackingSize {
  * wallpapers skip per-surface base captures and mip downsample passes completely.
  */
 internal class SharedStaticMipPyramid : SharedBackdropMipCache {
+    private val desktopLayers = DesktopGlassLayers()
     private var base: GraphicsLayer? = null
     private val tiles = ArrayList<GraphicsLayer>()
     private val levelSizes = ArrayList<IntSize>()
@@ -451,7 +454,7 @@ internal class SharedStaticMipPyramid : SharedBackdropMipCache {
         original.clip = true
         original.compositingStrategy = CompositingStrategy.Offscreen
         original.renderEffect = null
-        original.record(density, layoutDirection, baseSize.withFullHardwareBacking()) {
+        desktopLayers.record(original, density, layoutDirection, baseSize.withFullHardwareBacking()) {
             clipRect(0f, 0f, baseSize.width.toFloat(), baseSize.height.toFloat()) {
                 scale(0.5f, 0.5f, Offset.Zero) {
                     drawLayer(backdrop.graphicsLayer)
@@ -475,7 +478,7 @@ internal class SharedStaticMipPyramid : SharedBackdropMipCache {
             tile.compositingStrategy = CompositingStrategy.Offscreen
             tile.renderEffect = skiaEffect(shader, "content").asComposeRenderEffect()
             val input = previousLayer
-            tile.record(density, layoutDirection, output.withFullHardwareBacking()) {
+            desktopLayers.record(tile, density, layoutDirection, output.withFullHardwareBacking()) {
                 clipRect(0f, 0f, output.width.toFloat(), output.height.toFloat()) {
                     scale(
                         scaleX = output.width.toFloat() / support.width.toFloat(),
@@ -497,6 +500,7 @@ internal class SharedStaticMipPyramid : SharedBackdropMipCache {
     }
 
     override fun release(context: GraphicsContext) {
+        desktopLayers.clear()
         tiles.forEach(context::releaseGraphicsLayer)
         tiles.clear()
         base?.let(context::releaseGraphicsLayer)
@@ -513,6 +517,8 @@ internal class SharedStaticMipPyramid : SharedBackdropMipCache {
 /** Explicit texture barriers keep child image-filter programs from expanding across passes. */
 internal class NativeGlassAtlasPasses(private val context: GraphicsContext) {
     private val retained = ArrayList<GraphicsLayer>()
+    private var retainedEffects = emptyList<androidx.compose.ui.graphics.RenderEffect>()
+    private var opticalEffect: androidx.compose.ui.graphics.RenderEffect? = null
 
     fun layers(effects: List<androidx.compose.ui.graphics.RenderEffect>): List<GraphicsLayer> {
         recordedPyramid = null
@@ -526,8 +532,11 @@ internal class NativeGlassAtlasPasses(private val context: GraphicsContext) {
         retained.forEachIndexed { index, layer ->
             layer.clip = true
             layer.compositingStrategy = CompositingStrategy.Offscreen
-            layer.renderEffect = effects[index]
+            // A retained layer may skip record() below. Do not discard its
+            // bounded desktop filter when its input program has not changed.
+            if (retainedEffects.getOrNull(index) !== effects[index]) layer.renderEffect = effects[index]
         }
+        retainedEffects = effects
         return retained
     }
 
@@ -895,7 +904,7 @@ internal class NativeGlassAtlasPasses(private val context: GraphicsContext) {
             val input = previous
             tile.clip = true
             tile.compositingStrategy = CompositingStrategy.Offscreen
-            tile.renderEffect = atlas.composeTextureStages[index]
+            if (recordedPyramid !== atlas) tile.renderEffect = atlas.composeTextureStages[index]
             val support = atlas.rects[index]
             val levelOut = atlas.rects[index + 1]
             if (atlas.quarterAreaTiles) {
@@ -1057,12 +1066,13 @@ internal class NativeGlassAtlasPasses(private val context: GraphicsContext) {
         val optical = opticalLayer ?: context.createGraphicsLayer().also { opticalLayer = it }
         optical.clip = true
         optical.compositingStrategy = CompositingStrategy.Offscreen
-        optical.renderEffect = stage.composeEffect
         val align = supportsSkiaBlenders() && pyramidContext?.hardware == true
         val backing = opticalBacking.resolve(atlas.size, alignTo64 = align)
         if (optical.size != backing || opticalAtlasSize != atlas.size || opticalContext != pyramidContext ||
-            pyramidContext?.hardware != true
+            pyramidContext?.hardware != true || opticalEffect !== stage.composeEffect
         ) {
+            opticalEffect = stage.composeEffect
+            optical.renderEffect = opticalEffect
             record(optical, backing) { drawLayer(assembledLayer) }
             opticalAtlasSize = atlas.size
             opticalContext = pyramidContext
@@ -1103,6 +1113,8 @@ internal class NativeGlassAtlasPasses(private val context: GraphicsContext) {
     fun release() {
         retained.forEach(context::releaseGraphicsLayer)
         retained.clear()
+        retainedEffects = emptyList()
+        opticalEffect = null
         tiles.forEach(context::releaseGraphicsLayer)
         tiles.clear()
         sparseTiles.forEach(context::releaseGraphicsLayer)

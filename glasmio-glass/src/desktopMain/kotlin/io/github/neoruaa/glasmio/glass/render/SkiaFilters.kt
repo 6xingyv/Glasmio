@@ -98,4 +98,3 @@ internal class SkiaBlender(source: String) {
         val uniform = Regex("""\buniform\s+(\w+)\s+(\w+)\s*;""")
     }
 }
-

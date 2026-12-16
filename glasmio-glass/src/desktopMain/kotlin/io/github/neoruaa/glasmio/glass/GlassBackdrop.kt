@@ -1,6 +1,8 @@
 // Desktop adaptation: Compose/Skia rendering and immutable filter snapshots.
 package io.github.neoruaa.glasmio.glass
 
+import io.github.neoruaa.glasmio.glass.render.internal.setGlassBounds
+
 import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.icons.*
 
@@ -290,6 +292,7 @@ class CrossWindowBackdrop(
                 cached.clip = true
                 cached.compositingStrategy = CompositingStrategy.Offscreen
                 traceGlasmioRender({ "Glasmio.Backdrop.raster ${bufferSize.width}x${bufferSize.height} y=$captureTop" }) {
+                    cached.setGlassBounds(bufferSize)
                     cached.record(bufferSize) {
                         withTransform({
                             scale(renderScale, renderScale, Offset.Zero)

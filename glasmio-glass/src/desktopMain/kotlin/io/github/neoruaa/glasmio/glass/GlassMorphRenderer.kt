@@ -6,6 +6,8 @@
  */
 package io.github.neoruaa.glasmio.glass
 
+import io.github.neoruaa.glasmio.glass.render.internal.DesktopGlassLayers
+
 import androidx.compose.ui.graphics.skiaImageFilter
 
 import org.jetbrains.skia.ImageFilter
@@ -220,6 +222,7 @@ class GlassMorphRenderer(
     private var sourceUsesNativeMaterial = false
     private var sourceUsesNativeFilter = false
     private var sourceEffect = createSourceEffect(blurRadius)
+    private val desktopLayers = DesktopGlassLayers()
     private val nativeFilterScope = MorphNativeFilterScope()
     private var atlasPasses: NativeGlassAtlasPasses? = null
     private var atlasProducer: GraphicsLayer? = null
@@ -315,6 +318,7 @@ class GlassMorphRenderer(
     }
 
     fun release() {
+        desktopLayers.clear()
         if (isRuntimeShaderSupported() && shaderDelegate.isInitialized()) shader?.let { bindLiquidMenuField(it, null) }
         if (isRuntimeShaderSupported() && highlightDelegate.isInitialized()) {
             highlight?.let { bindLiquidMenuField(it, null) }
@@ -511,7 +515,7 @@ class GlassMorphRenderer(
             refracted.clip = true
             source.renderEffect = sourceEffect
             val root = coordinates.findRootCoordinates()
-            source.record(
+            desktopLayers.record(source,
                 density = this@GlassMorphRenderer.density,
                 layoutDirection = recordedLayoutDirection,
                 size = bufferSize,
@@ -563,7 +567,7 @@ class GlassMorphRenderer(
                 }
             }
             if (viewportChanged) {
-                refracted.record(
+                desktopLayers.record(refracted,
                     density = this@GlassMorphRenderer.density,
                     layoutDirection = recordedLayoutDirection,
                     size = bufferSize,
@@ -628,14 +632,14 @@ class GlassMorphRenderer(
             val atlasSize = requireNotNull(nativeFilterScope.effectTextureSize)
             val producer = if (mipAtlas != null) passes.recordPyramid(mipAtlas,
                 record = { layer, extent, draw ->
-                    layer.record(density = this@GlassMorphRenderer.density,
+                    desktopLayers.record(layer, density = this@GlassMorphRenderer.density,
                         layoutDirection = recordedLayoutDirection, size = extent, block = draw)
                 }, sourceBlock = { drawLayer(source) },
                 sourceLayer = source, recordingScope = this) else {
                 var previous = source
                 for (pass in passes.layers(atlasEffects)) {
                     val input = previous
-                    pass.record(density = this@GlassMorphRenderer.density,
+                    desktopLayers.record(pass, density = this@GlassMorphRenderer.density,
                         layoutDirection = recordedLayoutDirection, size = atlasSize) { drawLayer(input) }
                     previous = pass
                 }
@@ -645,9 +649,9 @@ class GlassMorphRenderer(
                 backing.clip = true
                 backing.compositingStrategy = CompositingStrategy.Offscreen
                 backing.renderEffect = null
-                backing.record(density = this@GlassMorphRenderer.density,
+                desktopLayers.record(backing, density = this@GlassMorphRenderer.density,
                     layoutDirection = recordedLayoutDirection, size = atlasSize) { drawLayer(producer) }
-                refracted.record(density = this@GlassMorphRenderer.density,
+                desktopLayers.record(refracted, density = this@GlassMorphRenderer.density,
                     layoutDirection = recordedLayoutDirection, size = atlasSize) { drawLayer(backing) }
             } else {
                 // The plain SDR optical pass reads only its own mip rectangles, also when its
@@ -657,12 +661,12 @@ class GlassMorphRenderer(
                     completeNativeMaterial && isRenderEffectSupported())
                     refractedBacking.resolve(atlasSize, alignTo64 = true, inset = menuInset)
                 else atlasSize
-                refracted.record(density = this@GlassMorphRenderer.density,
+                desktopLayers.record(refracted, density = this@GlassMorphRenderer.density,
                     layoutDirection = recordedLayoutDirection, size = opticalInput) { drawLayer(producer) }
             }
             atlasInputActive = true
         } else if (atlasInputActive) {
-            refracted.record(density = this@GlassMorphRenderer.density,
+            desktopLayers.record(refracted, density = this@GlassMorphRenderer.density,
                 layoutDirection = recordedLayoutDirection,
                 size = IntSize(ceil(viewport.width * renderScale).toInt(), ceil(viewport.height * renderScale).toInt())) {
                 drawLayer(source)
@@ -745,6 +749,7 @@ class GlassMorphRenderer(
         refracted.renderEffect = (if (colorEffect != null && sampledEffect != null)
             ImageFilter.makeCompose(colorEffect, sampledEffect) else colorEffect ?: sampledEffect)?.asComposeRenderEffect()
 
+        desktopLayers.bind(refracted, refracted.size)
         if (navigationOutline && !navigationMaterial) {
             val sideExpansion = 1.4.dp.toPx()
             withTransform({
@@ -790,7 +795,7 @@ class GlassMorphRenderer(
                 material.clip = true
                 material.compositingStrategy = CompositingStrategy.Offscreen
                 material.renderEffect = null
-                material.record(this@GlassMorphRenderer.density, recordedLayoutDirection, base) { drawLayer(refracted) }
+                desktopLayers.record(material, this@GlassMorphRenderer.density, recordedLayoutDirection, base) { drawLayer(refracted) }
                 material
             }
             val transitionRefraction = if (fuseTransitionRefraction && customOptics) {
@@ -915,7 +920,7 @@ class GlassMorphRenderer(
                 val finalInputSize = if (recording != null && supportsSkiaBlenders()) {
                     completedBacking.resolve(packedSize, alignTo64 = true, inset = menuInset)
                 } else packedSize
-                completed.record(this@GlassMorphRenderer.density, recordedLayoutDirection, finalInputSize) {
+                desktopLayers.record(completed, this@GlassMorphRenderer.density, recordedLayoutDirection, finalInputSize) {
                     clipRect(0f, 0f, cw.toFloat(), ch.toFloat()) {
                         withTransform({ translate(-cropOrigin.x, -cropOrigin.y) }) {
                             drawLayer(source)
@@ -937,7 +942,7 @@ class GlassMorphRenderer(
                     }
                 }
                 packedMaterialRecording = recording
-            }
+            } else desktopLayers.bind(completed, completed.size)
             withTransform({
                 translate(bounds.left - outputOrigin.x / sampleScale.x, bounds.top - outputOrigin.y / sampleScale.y)
                 scale(1f / sampleScale.x, 1f / sampleScale.y, Offset.Zero)
@@ -985,7 +990,7 @@ class GlassMorphRenderer(
             val bufferSize = IntSize(materialWidth, materialHeight)
             material.clip = true
             material.compositingStrategy = CompositingStrategy.Offscreen
-            material.record(
+            desktopLayers.record(material,
                 density = this@GlassMorphRenderer.density,
                 layoutDirection = recordedLayoutDirection,
                 size = bufferSize,

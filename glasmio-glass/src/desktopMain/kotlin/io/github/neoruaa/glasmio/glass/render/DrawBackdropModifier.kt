@@ -11,6 +11,7 @@
 package io.github.neoruaa.glasmio.glass.render
 
 import androidx.compose.ui.unit.IntRect
+import io.github.neoruaa.glasmio.glass.render.internal.DesktopGlassLayers
 import io.github.neoruaa.glasmio.glass.boundedSampleRegion
 import io.github.neoruaa.glasmio.glass.NativeGlassAtlasBackingCopy
 import io.github.neoruaa.glasmio.glass.NativeGlassAtlasPasses
@@ -707,6 +708,13 @@ private class DrawBackdropNode(
             last(region.right, size.width), last(region.bottom, size.height))
     }
 
+    private val desktopLayers = DesktopGlassLayers()
+
+    private fun DrawScope.recordGlassLayer(layer: GraphicsLayer, size: IntSize, block: DrawScope.() -> Unit) {
+        desktopLayers.bind(layer, size)
+        recordLayer(this@DrawBackdropNode, layer, size, block)
+    }
+
     private val drawBackdropLayer: DrawScope.() -> Unit = drawBackdropLayer@{
         val layer = graphicsLayer
         if (layer != null) {
@@ -746,7 +754,7 @@ private class DrawBackdropNode(
                 }
             } else null
             if (source != null) {
-                recordLayer(this@DrawBackdropNode, source, baseSize, recordLuminanceSourceBlock)
+                recordGlassLayer(source, baseSize, recordLuminanceSourceBlock)
                 recordLuminanceProbe(source)
             }
             if (mipAtlas != null || producerEffects.isNotEmpty()) {
@@ -784,7 +792,7 @@ private class DrawBackdropNode(
                         supportsSkiaBlenders()
                     passes.recordControlPlanes(mipAtlas,
                         record = { target, targetSize, block ->
-                            recordLayer(this@DrawBackdropNode, target, targetSize, block)
+                            recordGlassLayer(target, targetSize, block)
                         },
                         sourceBlock = if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock,
                         fullHardwareBacking = controlFullBacking)
@@ -798,7 +806,7 @@ private class DrawBackdropNode(
                         inputEffects = producerEffects,
                         sourceSupport = if (sharedPyramid == null && mipAtlas.canPropagateSourceBounds && producerEffects.isEmpty()) boundedSourcePixels(baseSize) else null,
                         record = { target, targetSize, block ->
-                            recordLayer(this@DrawBackdropNode, target, targetSize, block)
+                            recordGlassLayer(target, targetSize, block)
                         },
                         sourceBlock = if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock,
                         sharedPyramid = sharedPyramid,
@@ -813,7 +821,7 @@ private class DrawBackdropNode(
                         sharedTranslation,
                         padding,
                         record = { target, targetSize, block ->
-                            recordLayer(this@DrawBackdropNode, target, targetSize, block)
+                            recordGlassLayer(target, targetSize, block)
                         },
                         recordingScope = this,
                     )
@@ -824,14 +832,14 @@ private class DrawBackdropNode(
                     inputEffects = producerEffects,
                     sourceSupport = if (mipAtlas.canPropagateSourceBounds && producerEffects.isEmpty()) boundedSourcePixels(baseSize) else null,
                     record = { target, targetSize, block ->
-                        recordLayer(this@DrawBackdropNode, target, targetSize, block)
+                        recordGlassLayer(target, targetSize, block)
                     },
                     sourceBlock = if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock,
                 ) else {
                     var inputLayer: GraphicsLayer? = null
                     for (producer in passes.layers(producerEffects)) {
                         val input = inputLayer
-                        recordLayer(this@DrawBackdropNode, producer, recordingSize,
+                        recordGlassLayer(producer, recordingSize,
                             if (input != null) { { drawLayer(input) } }
                             else if (source != null) recordBackdropFromLuminanceBlock else recordBackdropBlock)
                         inputLayer = producer
@@ -865,13 +873,13 @@ private class DrawBackdropNode(
                     backing.clip = true
                     backing.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
                     backing.renderEffect = null
-                    recordLayer(this@DrawBackdropNode, backing, recordingSize, recordAtlasBackingBlock)
-                    recordLayer(this@DrawBackdropNode, layer, finalInputSize, recordAtlasConsumerBlock)
-                } else recordLayer(this@DrawBackdropNode, layer, finalInputSize, recordAtlasBackingBlock)
+                    recordGlassLayer(backing, recordingSize, recordAtlasBackingBlock)
+                    recordGlassLayer(layer, finalInputSize, recordAtlasConsumerBlock)
+                } else recordGlassLayer(layer, finalInputSize, recordAtlasBackingBlock)
             } else if (source != null) {
-                recordLayer(this@DrawBackdropNode, layer, consumerSize, recordBackdropFromLuminanceBlock)
+                recordGlassLayer(layer, consumerSize, recordBackdropFromLuminanceBlock)
             } else {
-                recordLayer(this@DrawBackdropNode, layer, consumerSize, recordBackdropBlock)
+                recordGlassLayer(layer, consumerSize, recordBackdropBlock)
             }
 
             layer.topLeft = IntOffset.Zero
@@ -1141,7 +1149,7 @@ private class DrawBackdropNode(
             luminanceProbeLayer = it
         }
         val sourcePadding = padding
-        recordLayer(this@DrawBackdropNode, probe, IntSize(16, 16)) {
+        recordGlassLayer(probe, IntSize(16, 16)) {
             scale(16f / width, 16f / height, Offset.Zero) {
                 translate(-sourcePadding, -sourcePadding) { drawLayer(source) }
             }
@@ -1166,7 +1174,7 @@ private class DrawBackdropNode(
         val probe = luminanceProbeLayer ?: requireGraphicsContext().createGraphicsLayer().also {
             luminanceProbeLayer = it
         }
-        recordLayer(this@DrawBackdropNode, probe, IntSize(16, 16)) {
+        recordGlassLayer(probe, IntSize(16, 16)) {
             scale(16f / width, 16f / height, Offset.Zero) {
                 translate(translation.x * 0.5f, translation.y * 0.5f) {
                     clipRect(0f, 0f, sharedBaseSize.width.toFloat(), sharedBaseSize.height.toFloat()) {
@@ -1367,6 +1375,7 @@ private class DrawBackdropNode(
             graphicsContext.releaseGraphicsLayer(layer)
             graphicsLayer = null
         }
+        desktopLayers.clear()
         atlasPasses?.release()
         atlasPasses = null
         atlasBackingLayer?.let(graphicsContext::releaseGraphicsLayer)

@@ -1,6 +1,8 @@
 // Desktop adaptation: Compose/Skia rendering and immutable filter snapshots.
 package io.github.neoruaa.glasmio.glass
 
+import io.github.neoruaa.glasmio.glass.render.internal.setGlassBounds
+
 import androidx.compose.ui.graphics.skiaImageFilter
 
 import org.jetbrains.skia.ImageFilter
@@ -183,6 +185,7 @@ fun LiquidMenuMorphSurface(
         val crop = retainedPortal.currentSourceBounds
         if (drawCache.recordedSource !== retainedPortal || drawCache.recordedSourceBounds != crop) {
             sourceContents.clip = true
+            sourceContents.setGlassBounds(IntSize(ceil(crop.width).toInt(), ceil(crop.height).toInt()))
             sourceContents.record(IntSize(ceil(crop.width).toInt(), ceil(crop.height).toInt())) {
                 withTransform({ translate(-crop.left, -crop.top) }) { drawLayer(retainedPortal.layer) }
             }
@@ -478,6 +481,7 @@ fun LiquidMenuMorphSurface(
                     val surfaceSize = size
                     materialOpacity.clip = true
                     materialOpacity.alpha = frame.contentProgress
+                    materialOpacity.setGlassBounds(IntSize(ceil(materialCapture.width).toInt(), ceil(materialCapture.height).toInt()))
                     materialOpacity.record(
                         density = localDensity,
                         layoutDirection = layoutDirection,
@@ -529,6 +533,7 @@ fun LiquidMenuMorphSurface(
                         // Bound SkiaProgram RenderEffects (portal blur + warp) to the padded
                         // capture rectangle so Skia never allocates full-window intermediates.
                         foreground.clip = true
+                        foreground.setGlassBounds(IntSize(ceil(capture.width).toInt(), ceil(capture.height).toInt()))
                         foreground.record(IntSize(ceil(capture.width).toInt(), ceil(capture.height).toInt())) {
                             withTransform({ translate(-capture.left, -capture.top) }) {
                                 this@drawWithContent.drawContent()

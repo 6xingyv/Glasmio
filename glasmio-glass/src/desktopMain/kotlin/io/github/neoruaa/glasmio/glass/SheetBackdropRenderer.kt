@@ -1,6 +1,8 @@
 // Desktop adaptation: Compose/Skia rendering and immutable filter snapshots.
 package io.github.neoruaa.glasmio.glass
 
+import io.github.neoruaa.glasmio.glass.render.internal.setGlassBounds
+
 import androidx.compose.ui.graphics.TileMode
 import io.github.neoruaa.glasmio.glass.render.skiaBlur
 
@@ -70,6 +72,7 @@ class SheetBackdropRenderer(
         // Keep evaluating screen offsets and direct backdrop state. The shared player
         // sources retain their own rasterized child layers, so this records only a small
         // composition of those layers without freezing source attachment or window movement.
+        layer.setGlassBounds(bufferSize)
         layer.record(bufferSize) {
             withTransform({
                 scale(renderScale, renderScale, Offset.Zero)
