@@ -11,7 +11,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -34,6 +38,36 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DesktopScaffoldTest {
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun sidebarMorphRetainsClippedTabLayer() {
+        SwingUtilities.invokeAndWait {
+            val scene = ImageComposeScene(width = 100, height = 60, density = Density(1f)) {
+                val source = rememberGraphicsLayer()
+                val endpoint = IntSize(80, 40)
+                Box(Modifier.fillMaxSize().background(Color.Blue).drawWithContent {
+                    source.record(size = endpoint) { drawRect(Color.Red) }
+                    drawContent()
+                }) {
+                    TabSidebarContentPreview(
+                        layer = { source }, endpointSize = { endpoint },
+                        bounds = { Rect(10f, 10f, 90f, 50f) }, cornerRadius = { 6f }, progress = { 1f },
+                    )
+                }
+            }
+            try {
+                scene.render(0L).use { image ->
+                    Bitmap.makeFromImage(image).use { bitmap ->
+                        assertEquals(Color.Red.toArgb(), bitmap.getColor(50, 30))
+                        assertEquals(Color.Blue.toArgb(), bitmap.getColor(5, 30))
+                    }
+                }
+            } finally {
+                scene.close()
+            }
+        }
+    }
+
     @Test
     fun desktopScrollPositionLabelsMatchTheAndroidLocales() {
         assertEquals("Scroll position", desktopScrollPositionLabel("en-US"))

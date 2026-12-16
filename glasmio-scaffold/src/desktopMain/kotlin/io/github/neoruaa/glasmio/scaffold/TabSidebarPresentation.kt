@@ -82,8 +82,11 @@ internal fun TabSidebarContentPreview(
         // Keep a reference to the owned endpoint layer. Its display list can update without
         // recording this padding wrapper again for every spring frame.
         if (source != null && endpoint.width > 0 && endpoint.height > 0) {
+            val padded = IntSize(endpoint.width + padding * 2, endpoint.height + padding * 2)
+            // Desktop does not derive a clip outline from a recording's new dimensions.
+            rendered.setRectOutline(size = Size(padded.width.toFloat(), padded.height.toFloat()))
             rendered.clip = true
-            rendered.record(size = IntSize(endpoint.width + padding * 2, endpoint.height + padding * 2)) {
+            rendered.record(size = padded) {
                 translate(padding.toFloat(), padding.toFloat()) { drawLayer(source) }
             }
         }
