@@ -1,3 +1,4 @@
+// Desktop adaptation: Compose for JVM; Android implementation remains in src/main.
 // Copyright 2025, compose-miuix-ui contributors
 // SPDX-License-Identifier: Apache-2.0
 

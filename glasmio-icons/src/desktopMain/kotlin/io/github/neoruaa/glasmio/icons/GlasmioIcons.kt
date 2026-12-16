@@ -1,3 +1,4 @@
+// Desktop adaptation: Compose for JVM; Android implementation remains in src/main.
 package io.github.neoruaa.glasmio.icons
 
 import org.jetbrains.skia.Typeface

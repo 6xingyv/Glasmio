@@ -1,3 +1,4 @@
+// Desktop adaptation: Compose for JVM; Android implementation remains in src/main.
 @file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package io.github.neoruaa.glasmio.ui

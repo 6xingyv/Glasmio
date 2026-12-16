@@ -35,3 +35,14 @@ maps names to code points, not guaranteed glyph coverage.
 Use `./gradlew -p desktop :desktop-sample:installDist` for a runnable host
 distribution with dependencies. The individual library jars are not fat jars.
 The Android publishing pipeline and release coordinates have not been changed.
+
+## Runtime boundaries
+
+* Glass uses Skia runtime effects and live Compose layers in an SDR window,
+  not Android HardwareBuffer, detached-window capture or Android HDR APIs.
+* Navigation uses the same Miuix Navigation3 UI fork as Android. Do not mix
+  it with the stock Navigation3 UI jar: both define classes in the same
+  namespace, with different transition and back-handler APIs.
+* Contact geometry has a Kotlin implementation. Three existing tests explicitly
+  exercise the optional host JNI fast path and skip when
+  `glasmio_liquid_menu_sdf` is absent. No JNI build is required for the sample.
