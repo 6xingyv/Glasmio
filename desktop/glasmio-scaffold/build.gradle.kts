@@ -7,5 +7,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     api("androidx.navigationevent:navigationevent-compose:1.1.2")
     implementation("androidx.collection:collection:1.5.0")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }
 kotlin.sourceSets.getByName("test").kotlin.srcDir(rootDir.parentFile.resolve("glasmio-scaffold/src/test/java"))

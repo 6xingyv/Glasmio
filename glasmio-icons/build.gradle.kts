@@ -101,10 +101,10 @@ fun registerSymbolAssets(name: String, selectedRoots: List<File>) =
             sourceRoots.from(componentSources, selectedRoots)
         }
         keep.set(retainedSymbols)
-        // Bell uses just the private Home and Home.Fill geometry, never the private AAR.
+        // Keep only the few private symbols Bell uses, never the private AAR.
         if (bellSources.isNotEmpty()) {
             privateCatalog.from(privateSymbolData)
-            privateKeep.set(listOf("home", "home.fill"))
+            privateKeep.set(listOf("home", "home.fill", "automix"))
         } else privateKeep.set(emptyList())
         outputDirectory.set(layout.buildDirectory.dir("generated/sfcompose/$name/assets"))
     }

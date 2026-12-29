@@ -228,6 +228,7 @@ private fun SfIconContent(
     inkHeight: Dp?,
     alignInkToStart: Boolean = false,
 ) {
+    val opticalFeatures = sfComposeOpticalFeatures(features)
     val toolbar = LocalSfToolbarSymbols.current
     val mirrorInLayout = mirrored && LocalLayoutDirection.current == LayoutDirection.Rtl
     val variableWeight = if (weight == null) LocalSfIconVariableWeight.current else null
@@ -243,7 +244,7 @@ private fun SfIconContent(
     val nativeGlyph = if (baseTypeface != null && codePoint != null && coverage?.hasGlyph(codePoint) == true) {
         rememberSfFontGlyph(
             baseTypeface, codePoint, iconWeight, requestedSize, slotSize, requestedInkHeight,
-            features, fitToSlot,
+            opticalFeatures, fitToSlot,
             weightAxis = variableWeight ?: iconWeight.weight.toFloat().takeIf { systemName == "progress.indicator" },
             measureInk = alignInkToStart,
         )
@@ -259,7 +260,7 @@ private fun SfIconContent(
     }
     // Keep the font as the renderer throughout a weight animation when it covers the symbol.
     val vector = if (variableWeight != null && nativeGlyph != null) null
-    else rememberSfComposeGlyph(systemName, iconWeight, features, keepPreviousWeight = variableWeight != null)
+    else rememberSfComposeGlyph(systemName, iconWeight, opticalFeatures, keepPreviousWeight = variableWeight != null)
     if (vector == null && nativeGlyph == null) {
         // Show no substitute outline while the opt-in private data is loading.
         if (systemName.startsWith("private:")) {

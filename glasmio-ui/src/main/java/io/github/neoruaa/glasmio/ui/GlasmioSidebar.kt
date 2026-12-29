@@ -12,14 +12,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -54,14 +60,34 @@ val LocalGlasmioSidebarPressReset = staticCompositionLocalOf<Any?> { null }
 internal fun Modifier.sidebarMaterialBackground(
     backdrop: Backdrop,
     shape: () -> Shape,
+    overNativeWindow: Boolean = false,
 ): Modifier {
     val colors = LocalGlassColors.current
     val appearance = LocalGlassAppearance.current
-    return if (!appearance.usesBackdrop) drawWithContent {
+    if (!appearance.usesBackdrop) return drawWithContent {
         drawOutline(shape().createOutline(size, layoutDirection, this), colors.elevatedBackground)
         drawContent()
     }
-    else drawPlainBackdrop(
+    val withCoat = if (overNativeWindow) drawWithCache {
+        val outline = shape().createOutline(size, layoutDirection, this)
+        val clip = when (outline) {
+            is Outline.Rectangle -> null
+            is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
+            is Outline.Generic -> outline.path
+        }
+        val coat = colors.elevatedBackground.copy(alpha = if (colors.isDark) .15f else .10f)
+        val divider = colors.separator.copy(alpha = colors.separator.alpha * .66f)
+        val edge = if (layoutDirection == LayoutDirection.Ltr) size.width - .5f else .5f
+        onDrawWithContent {
+            drawOutline(outline, coat)
+            drawContent()
+            val top = Offset(edge, 0f)
+            val bottom = Offset(edge, size.height)
+            if (clip == null) drawLine(divider, top, bottom, strokeWidth = 1f)
+            else clipPath(clip) { drawLine(divider, top, bottom, strokeWidth = 1f) }
+        }
+    } else this
+    return withCoat.drawPlainBackdrop(
         backdrop = backdrop,
         shape = shape,
         samplingScale = { _, _ -> .25f },
@@ -79,19 +105,39 @@ fun GlasmioSidebar(
     pressResetKey: Any? = null,
     onContentPreview: ((GraphicsLayer, IntSize) -> Unit)? = null,
     drawContentInPlace: Boolean = true,
+    sampleDisplayedMaterialOnly: Boolean = false,
+    materialSource: Backdrop = backdrop,
+    materialOverNativeWindow: Boolean = false,
+    samplePreviewMaterial: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val materialBackdrop = rememberLayerBackdrop()
-    val controlsBackdrop = rememberCombinedBackdrop(backdrop, materialBackdrop)
-    val surface = Modifier.sidebarMaterialBackground(backdrop) { RectangleShape }
+    val currentAlpha = rememberUpdatedState(backgroundAlpha)
+    val exportFace by remember(sampleDisplayedMaterialOnly) {
+        derivedStateOf { !sampleDisplayedMaterialOnly || currentAlpha.value() > 0f }
+    }
+    // A truly native sidebar must not export a hidden material. During a
+    // Bell morph, however, the sidebar's preview controls need the same glass
+    // endpoint they get at rest. Capture that endpoint once, without painting it.
+    val sampleFace = exportFace || samplePreviewMaterial
+    val controlsBackdrop = if (sampleFace) rememberCombinedBackdrop(backdrop, materialBackdrop) else backdrop
+    val surface = Modifier.sidebarMaterialBackground(materialSource, { RectangleShape }, materialOverNativeWindow)
     val preview = rememberGraphicsLayer()
     Box(modifier.fillMaxSize()) {
-        Box(Modifier.matchParentSize().graphicsLayer { alpha = backgroundAlpha().coerceIn(0f, 1f) }
-            .layerBackdrop(materialBackdrop, reuseContent = true).then(surface))
+        Box(
+            Modifier.matchParentSize()
+                .then(
+                    if (samplePreviewMaterial) Modifier.drawWithContent {
+                        clipRect(0f, 0f, 0f, 0f) { this@drawWithContent.drawContent() }
+                    } else Modifier.graphicsLayer { alpha = backgroundAlpha().coerceIn(0f, 1f) }
+                )
+                .layerBackdrop(materialBackdrop, reuseContent = true)
+                .then(surface)
+        )
         GlasmioBackdropProvider(controlsBackdrop) {
             CompositionLocalProvider(
                 LocalGlasmioSidebarPressReset provides pressResetKey,
-                LocalControlLensBackdrop provides materialBackdrop,
+                LocalControlLensBackdrop provides materialBackdrop.takeIf { sampleFace },
             ) {
                 Box(Modifier.fillMaxSize()
                     .graphicsLayer { alpha = contentAlpha().coerceIn(0f, 1f) }

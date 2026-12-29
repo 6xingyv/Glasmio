@@ -73,7 +73,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.round
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import io.github.neoruaa.glasmio.core.IosTypography
@@ -458,10 +457,13 @@ private fun AnchoredPopup(
     val baseShadowPx = with(density) { (if (tooltip) 16.dp else PopoverShadowSpace).roundToPx() }
     val baseGutter = baseShadowPx + pointerPx
     val edge = with(density) { 8.dp.roundToPx() }
-    val left = safe.getLeft(density, direction) + edge
-    val right = safe.getRight(density, direction) + edge
-    val top = safe.getTop(density) + edge
-    val bottom = safe.getBottom(density) + edge
+    val screenViewport = rememberOwnedPopupWorkArea(density, enabled = !tooltip)?.pixels(window)
+    val left = screenViewport?.left?.plus(edge + baseGutter) ?: (safe.getLeft(density, direction) + edge)
+    val right = screenViewport?.let { window.width - it.right + edge + baseGutter }
+        ?: (safe.getRight(density, direction) + edge)
+    val top = screenViewport?.top?.plus(edge + baseGutter) ?: (safe.getTop(density) + edge)
+    val bottom = screenViewport?.let { window.height - it.bottom + edge + baseGutter }
+        ?: (safe.getBottom(density) + edge)
     val bounds = with(density) {
         DpSize(
             (window.width - left - right - baseGutter * 2).coerceAtLeast(1).toDp(),
@@ -533,9 +535,10 @@ private fun AnchoredPopup(
     val currentDismissRequest by rememberUpdatedState(onDismissRequest?.takeIf { visible })
     // Android's platform Back callback can outlive recompositions of the popup.
     val dismissPopup: () -> Unit = remember { { currentDismissRequest?.invoke() } }
-    Popup(
+    GlasmioPlatformPopup(
         popupPositionProvider = provider,
         onDismissRequest = if (tooltip) null else dismissPopup,
+        fitAnchoredWindow = screenViewport != null,
         properties = if (tooltip || !visible) PassivePopupProperties else PopupProperties(
             focusable = true,
             clippingEnabled = false,

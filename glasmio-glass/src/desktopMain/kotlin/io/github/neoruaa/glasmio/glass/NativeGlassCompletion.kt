@@ -323,6 +323,8 @@ float4 nativeCompletionAppearance(float4 filtered, float3 original, float4 shado
         float4 faceResult = nativeCompletionFaceForAppearance(fc == 0 ? filtered : float4(original, 1.0),
             targetAlternate, sourceAlternate);
         if (fc == 0) {
+            // The material face uses straight color; compose in premultiplied space.
+            faceResult.rgb *= faceResult.a;
             faceResult.rgb = mix(faceResult.rgb, nativeIdleColor.rgb, nativeIdleColor.a);
             faceResult.a = nativeIdleColor.a + faceResult.a * (1.0 - nativeIdleColor.a);
             faceResult.rgb = mix(faceResult.rgb, nativeOverlayColor.rgb, nativeOverlayColor.a);
@@ -359,6 +361,8 @@ float4 nativeCompletionAppearance(float4 filtered, float3 original,
         float4 faceResult = nativeCompletionFaceForAppearance(fc == 0 ? filtered : float4(original, 1.0),
             targetAlternate, sourceAlternate);
         if (fc == 0) {
+            // The material face uses straight color; compose in premultiplied space.
+            faceResult.rgb *= faceResult.a;
             faceResult.rgb = mix(faceResult.rgb, nativeIdleColor.rgb, nativeIdleColor.a);
             faceResult.a = nativeIdleColor.a + faceResult.a * (1.0 - nativeIdleColor.a);
             faceResult.rgb = mix(faceResult.rgb, nativeOverlayColor.rgb, nativeOverlayColor.a);
@@ -571,6 +575,11 @@ private const val NativeGlassCompletionAfterTintMaskWithoutShadow = """
 private const val NativeGlassCompletionOriginalWithShadow = """
         original = nativeAtlasFlush(originalRaw.rgb / max(originalRaw.a, .000001));
     }
+    // Only recorded pixels can drive backdrop-relative edge colors. Let the real
+    // background show through missing samples without changing the normal shadow.
+    float recordedEdge = clamp(originalRaw.a, 0.0, 1.0);
+    key *= recordedEdge;
+    highlightMask *= recordedEdge;
     if (coverage <= 0.0) filtered = float4(original, 1.0);
     float4 shadowResult = float4(original * (1.0 - nativeShadow.w) * shadow, shadow);
     if (originalRaw.a < 1.0) {
@@ -587,6 +596,11 @@ private const val NativeGlassCompletionOriginalSuffixWithShadow = ";" + NativeGl
 private const val NativeGlassCompletionOriginalSuffixWithoutShadow = """;
         original = nativeAtlasFlush(originalRaw.rgb / max(originalRaw.a, .000001));
     }
+    // Only recorded pixels can drive backdrop-relative edge colors. Let the real
+    // background show through missing samples without changing the normal shadow.
+    float recordedEdge = clamp(originalRaw.a, 0.0, 1.0);
+    key *= recordedEdge;
+    highlightMask *= recordedEdge;
     if (coverage <= 0.0) filtered = float4(original, 1.0);
 """
 

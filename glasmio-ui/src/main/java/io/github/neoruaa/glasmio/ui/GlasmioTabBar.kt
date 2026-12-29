@@ -45,6 +45,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toIntSize
 import com.kyant.shapes.Capsule
+import io.github.neoruaa.glasmio.glass.observeGlassMouseHover
+import io.github.neoruaa.glasmio.glass.glassMouseHoverCoat
+import io.github.neoruaa.glasmio.glass.glassMouseHover
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -83,6 +86,7 @@ interface GlasmioTabBarPresentation {
     /** Exact material silhouette, excluding the containing toolbar's vertical padding. */
     fun onSurfaceBounds(windowBounds: Rect) {}
     fun onPreviewLayer(layer: GraphicsLayer, size: IntSize) {}
+    fun onMaterialBackdrop(backdrop: Backdrop) {}
     fun onMaterialEndpoint(colors: io.github.neoruaa.glasmio.core.GlassColors, appearance: io.github.neoruaa.glasmio.core.GlassAppearance) {}
 }
 
@@ -174,7 +178,10 @@ fun <T> GlasmioTabBar(
     val appearance = LocalGlassAppearance.current
     val presentation = LocalGlasmioTabBarPresentation.current
     val isInteractive = presentation.interactive
-    SideEffect { presentation.onMaterialEndpoint(colors, appearance) }
+    SideEffect {
+        presentation.onMaterialBackdrop(backdrop)
+        presentation.onMaterialEndpoint(colors, appearance)
+    }
     val previewLayer = rememberGraphicsLayer()
     val previewDisplayLayer = rememberGraphicsLayer()
     val labelsBackdrop = rememberLayerBackdrop()
@@ -260,6 +267,7 @@ fun <T> GlasmioTabBar(
             if (isLtr) position.x - paddingPx else surfaceWidthPx - paddingPx - position.x
         }
         fun indexAt(x: Float): Int = currentLefts.indexOfLast { it <= x }.coerceAtLeast(0)
+        val hoverIndex = remember(isInteractive, tabs.size) { mutableIntStateOf(-1) }
         val dragOffset = remember { Animatable(0f) }
         val animation = remember(scope, tabs.size, isLtr, density.density) {
             var touchAnchor = .5f
@@ -380,6 +388,9 @@ fun <T> GlasmioTabBar(
         fun RowScope.Labels(interactive: Boolean) {
             if (onSidebarToggle != null) Box(
                 Modifier.weight(sidebarWidthPx).fillMaxHeight().clip(ConvexCapsule)
+                    .glassMouseHover(ConvexCapsule, colors.isDark, interactive && isInteractive) {
+                        highlight.isPressed || animation.pressProgress > 0.001f
+                    }
                     .then(if (interactive && isInteractive) Modifier
                         .semantics { contentDescription = sidebarToggleLabel }
                         .clickable(interactionSource = null, indication = null, role = Role.Button,
@@ -394,6 +405,12 @@ fun <T> GlasmioTabBar(
                 val selected = index == selectedIndex
                 Box(
                     Modifier.weight(widthsPx[index]).fillMaxHeight().clip(ConvexCapsule)
+                        .then(if (interactive && isInteractive) Modifier.glassMouseHoverCoat(
+                            ConvexCapsule, colors.isDark,
+                        ) {
+                            hoverIndex.intValue == index && !highlight.isPressed &&
+                                animation.pressProgress <= 0.001f
+                        } else Modifier)
                         .then(if (interactive) Modifier else Modifier.graphicsLayer {
                             val scale = 1f + .16f * animation.pressProgress
                             scaleX = scale
@@ -482,6 +499,12 @@ fun <T> GlasmioTabBar(
                     start = with(density) { (paddingPx + sidebarWidthPx).toDp() },
                     end = GlasmioTabBarDefaults.ContentPadding,
                 )
+                .observeGlassMouseHover(isInteractive) { position, bounds ->
+                    hoverIndex.intValue = if (position == null) -1 else {
+                        val x = if (isLtr) position.x else bounds.width - position.x
+                        indexAt(sidebarWidthPx + x)
+                    }
+                }
                 .then(animation.gestureModifier(highlight)),
         )
         if (selectedIndex >= 0 && appearance.usesRefraction && isRuntimeShaderSupported()) {

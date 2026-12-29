@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import com.kyant.shapes.RoundedRectangle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -685,12 +687,17 @@ private fun MenuHeaderAction(
     val shape = RoundedRectangle(34.dp - 10.dp)
     Column(
         modifier.fillMaxHeight().clip(SkiaConvexShape(shape)).menuSelection(action.checked)
-            .menuDragTarget(enabled && LocalIosPopupMenuInteractive.current, onClick, shape) {
+            .menuDragTarget(action.enabled && enabled && LocalIosPopupMenuInteractive.current, onClick, shape) {
                 highlight.pressProgress
             }
             .then(if (enabled) Modifier.clickable(
                 interactionSource = null, indication = null, role = Role.Button, onClick = onClick,
             ).then(highlight.gestureModifier) else Modifier)
+            .then(if (action.enabled) Modifier else Modifier.graphicsLayer { alpha = 0.45f }
+                .semantics(mergeDescendants = true) {
+                    disabled()
+                    role = Role.Button
+                })
             .padding(vertical = HeaderActionVerticalPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,

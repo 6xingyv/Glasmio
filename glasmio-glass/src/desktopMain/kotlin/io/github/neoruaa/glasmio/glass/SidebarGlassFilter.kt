@@ -104,7 +104,12 @@ half4 main(float2 coordinate) {
     luma = dot(color, float3(.2126, .7152, .0722));
     color = (luma * (sidebarFace.z - sidebarFace.y) + sidebarFace.y)
         + (color - luma) * sidebarFace.x;
-    color = mix(color, sidebarFaceFill.rgb, sidebarFaceFill.a);
-    return half4(nativeAtlasEncode(float4(color, 1.0)));
+    // The authored face is a source-over tint, not evidence of an opaque app
+    // pixel. Premultiply the real sample coverage before adding that tint.
+    float coverage = clamp(primary.a, 0.0, 1.0);
+    float coatAlpha = clamp(sidebarFaceFill.a, 0.0, 1.0);
+    float3 premul = color * (coverage * (1.0 - coatAlpha)) + sidebarFaceFill.rgb * coatAlpha;
+    float outputAlpha = coverage * (1.0 - coatAlpha) + coatAlpha;
+    return half4(nativeAtlasEncode(float4(premul, outputAlpha)));
 }
 """

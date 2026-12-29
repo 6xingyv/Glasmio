@@ -94,6 +94,9 @@ fun LiquidMenuMorphSurface(
     content: @Composable ColumnScope.(LayerBackdrop) -> Unit,
 ) {
     val localDensity = LocalDensity.current
+    val virtualRoot = LocalOwnedSelectorVirtualRoot.current
+    val skipInvisibleSelectorOptics = LocalWindowsOwnedPlainSelector.current &&
+        !sourceHasGlassBackground && !exportChildBackdrop
     val context = materialContext ?: rememberGlassMaterialContext()
     val colors = context.colors
     val appearance = LocalGlassAppearance.current
@@ -113,6 +116,7 @@ fun LiquidMenuMorphSurface(
         programs = shaderPrograms, materialPreset = NavigationGlassMaterial.RegularMedium, isDark = context.isDark,
         darkFraction = context.darkFraction,
     )
+    renderer.backdropRootOverride = virtualRoot
     val sourceShadow = remember(sourceMaterial, context.isDark) {
         NavigationDropShadowRenderer(
             renderScale = 1f,
@@ -260,6 +264,9 @@ fun LiquidMenuMorphSurface(
             .drawWithContent {
                 val host = coordinates ?: return@drawWithContent
                 val frame = motion.frame
+                // Keep the source foreground and the same capture geometry. Only omit
+                // material/portal work whose entire output has exactly zero opacity.
+                val skipOpticalRecording = skipInvisibleSelectorOptics && frame.contentProgress == 0f
                 // The handoff frame uses the button's lens. Fade the extra menu
                 // displacement as the glass leaves or returns to the source.
                 val transitionOptics = if (sourceHasGlassBackground) {
@@ -319,7 +326,8 @@ fun LiquidMenuMorphSurface(
                 samplingLayer.reset(this, size)
                 menuLayerBlock(samplingLayer)
                 val sampleScale = Offset(samplingLayer.scaleX, samplingLayer.scaleY)
-                val rootScreenOrigin = host.findRootCoordinates().localToScreen(Offset.Zero)
+                val samplingRoot = virtualRoot?.invoke()?.takeIf { it.isAttached } ?: host.findRootCoordinates()
+                val rootScreenOrigin = samplingRoot.localToScreen(Offset.Zero)
                 val stableOrigin = screenOrigin - rootScreenOrigin
                 val origin = stableOrigin + Offset(
                     size.width * samplingLayer.transformOrigin.pivotFractionX * (1f - sampleScale.x) + samplingLayer.translationX,
@@ -458,11 +466,15 @@ fun LiquidMenuMorphSurface(
                 ) {
                     // Apply fade opacity directly inside the completion shader targeting the popup
                     // window so RenderThread never compiles the menu pipeline twice across alpha=1.
-                    drawMaterial(outputAlpha = frame.contentProgress, directDropShadowAlpha = frame.contentProgress)
+                    if (!skipOpticalRecording) {
+                        drawMaterial(outputAlpha = frame.contentProgress, directDropShadowAlpha = frame.contentProgress)
+                    }
                 } else if (!sourceHasGlassBackground && frame.contentProgress < 1f) {
                     // Fade the plain menu as one material group; opaque completion owns
                     // its final shadow without retaining an extra full-opacity layer.
-                    renderer.drawDropShadow(this, shape, bounds, frame.contentProgress, cutout = path)
+                    if (!skipOpticalRecording) {
+                        renderer.drawDropShadow(this, shape, bounds, frame.contentProgress, cutout = path)
+                    }
                     val preset = NavigationGlassMaterial.RegularMedium
                     val shadowPadding = ceil(preset.shadowRadius.toPx() * 1.5f) + 1.dp.toPx()
                     val shadowOffset = preset.shadowOffsetY.toPx()
@@ -478,27 +490,29 @@ fun LiquidMenuMorphSurface(
                         maxOf(previous.right, required.right), maxOf(previous.bottom, required.bottom),
                     )
                     drawCache.materialCapture = materialCapture
-                    val surfaceSize = size
-                    materialOpacity.clip = true
-                    materialOpacity.alpha = frame.contentProgress
-                    materialOpacity.setGlassBounds(IntSize(ceil(materialCapture.width).toInt(), ceil(materialCapture.height).toInt()))
-                    materialOpacity.record(
-                        density = localDensity,
-                        layoutDirection = layoutDirection,
-                        size = IntSize(ceil(materialCapture.width).toInt(), ceil(materialCapture.height).toInt()),
-                    ) {
-                        val previousSize = drawContext.size
-                        drawContext.size = surfaceSize
-                        try {
-                            withTransform({ translate(-materialCapture.left, -materialCapture.top) }) {
-                                drawMaterial()
+                    if (!skipOpticalRecording) {
+                        val surfaceSize = size
+                        materialOpacity.clip = true
+                        materialOpacity.alpha = frame.contentProgress
+                        materialOpacity.setGlassBounds(IntSize(ceil(materialCapture.width).toInt(), ceil(materialCapture.height).toInt()))
+                        materialOpacity.record(
+                            density = localDensity,
+                            layoutDirection = layoutDirection,
+                            size = IntSize(ceil(materialCapture.width).toInt(), ceil(materialCapture.height).toInt()),
+                        ) {
+                            val previousSize = drawContext.size
+                            drawContext.size = surfaceSize
+                            try {
+                                withTransform({ translate(-materialCapture.left, -materialCapture.top) }) {
+                                    drawMaterial()
+                                }
+                            } finally {
+                                drawContext.size = previousSize
                             }
-                        } finally {
-                            drawContext.size = previousSize
                         }
-                    }
-                    withTransform({ translate(materialCapture.left, materialCapture.top) }) {
-                        drawLayer(materialOpacity)
+                        withTransform({ translate(materialCapture.left, materialCapture.top) }) {
+                            drawLayer(materialOpacity)
+                        }
                     }
                 } else {
                     drawMaterial()
@@ -530,35 +544,39 @@ fun LiquidMenuMorphSurface(
                             maxOf(old.right, needed.right), maxOf(old.bottom, needed.bottom),
                         )
                         drawCache.foregroundCapture = capture
-                        // Bound SkiaProgram RenderEffects (portal blur + warp) to the padded
-                        // capture rectangle so Skia never allocates full-window intermediates.
-                        foreground.clip = true
-                        foreground.setGlassBounds(IntSize(ceil(capture.width).toInt(), ceil(capture.height).toInt()))
-                        foreground.record(IntSize(ceil(capture.width).toInt(), ceil(capture.height).toInt())) {
-                            withTransform({ translate(-capture.left, -capture.top) }) {
-                                this@drawWithContent.drawContent()
+                        if (skipOpticalRecording) {
+                            this@drawWithContent.drawContent()
+                        } else {
+                            // Bound SkiaProgram RenderEffects (portal blur + warp) to the padded
+                            // capture rectangle so Skia never allocates full-window intermediates.
+                            foreground.clip = true
+                            foreground.setGlassBounds(IntSize(ceil(capture.width).toInt(), ceil(capture.height).toInt()))
+                            foreground.record(IntSize(ceil(capture.width).toInt(), ceil(capture.height).toInt())) {
+                                withTransform({ translate(-capture.left, -capture.top) }) {
+                                    this@drawWithContent.drawContent()
+                                }
                             }
+                            portal.setFloatUniform("contentOrigin", capture.left, capture.top)
+                            portal.setFloatUniform("drawingBounds", bounds.left - 1f, bounds.top - 1f, bounds.right + 1f, bounds.bottom + 1f)
+                            portal.setFloatUniform("center", incoming.center.x, incoming.center.y)
+                            portal.setFloatUniform("halfSize", incoming.width / 2f, incoming.height / 2f)
+                            portal.setFloatUniform("cornerRadii", frame.radiusX, frame.radiusY)
+                            portal.setFloatUniform("secondaryEnabled", if (outgoing != null) 1f else 0f)
+                            val second = outgoing ?: incoming
+                            portal.setFloatUniform("secondaryCenter", second.center.x, second.center.y)
+                            portal.setFloatUniform("secondaryHalfSize", second.width / 2f, second.height / 2f)
+                            portal.setFloatUniform("secondaryRadii", frame.sourceRadiusX, frame.sourceRadiusY)
+                            portal.setFloatUniform("smoothing", effectiveSmoothing)
+                            portal.setFloatUniform("height", lensHeight)
+                            portal.setFloatUniform("amount", lensAmount)
+                            bindLiquidMenuField(portal, fieldTexture)
+                            val warp = skiaEffect(portal, "content")
+                            foreground.renderEffect = (if (portalBlur > 0.01f) {
+                                val portalBlurEffect = createAnimatedBlurRenderEffect(portalBlur, TileMode.Decal)
+                                if (portalBlurEffect != null) ImageFilter.makeCompose(warp, portalBlurEffect) else warp
+                            } else warp).asComposeRenderEffect()
+                            withTransform({ translate(capture.left, capture.top) }) { drawLayer(foreground) }
                         }
-                        portal.setFloatUniform("contentOrigin", capture.left, capture.top)
-                        portal.setFloatUniform("drawingBounds", bounds.left - 1f, bounds.top - 1f, bounds.right + 1f, bounds.bottom + 1f)
-                        portal.setFloatUniform("center", incoming.center.x, incoming.center.y)
-                        portal.setFloatUniform("halfSize", incoming.width / 2f, incoming.height / 2f)
-                        portal.setFloatUniform("cornerRadii", frame.radiusX, frame.radiusY)
-                        portal.setFloatUniform("secondaryEnabled", if (outgoing != null) 1f else 0f)
-                        val second = outgoing ?: incoming
-                        portal.setFloatUniform("secondaryCenter", second.center.x, second.center.y)
-                        portal.setFloatUniform("secondaryHalfSize", second.width / 2f, second.height / 2f)
-                        portal.setFloatUniform("secondaryRadii", frame.sourceRadiusX, frame.sourceRadiusY)
-                        portal.setFloatUniform("smoothing", effectiveSmoothing)
-                        portal.setFloatUniform("height", lensHeight)
-                        portal.setFloatUniform("amount", lensAmount)
-                        bindLiquidMenuField(portal, fieldTexture)
-                        val warp = skiaEffect(portal, "content")
-                        foreground.renderEffect = (if (portalBlur > 0.01f) {
-                            val portalBlurEffect = createAnimatedBlurRenderEffect(portalBlur, TileMode.Decal)
-                            if (portalBlurEffect != null) ImageFilter.makeCompose(warp, portalBlurEffect) else warp
-                        } else warp).asComposeRenderEffect()
-                        withTransform({ translate(capture.left, capture.top) }) { drawLayer(foreground) }
                     }
                 }
                 if (!sourceHasGlassBackground) drawSourceForeground(frame)

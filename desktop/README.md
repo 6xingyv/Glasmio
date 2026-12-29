@@ -56,3 +56,6 @@ The Android publishing pipeline and release coordinates have not been changed.
   accelerator. Its raw-field test expects a negative sentinel for empty
   exterior cells, while the current native code resolves it to a positive
   distance, as does the Kotlin drawing path.
+
+For the optional layered window host and native material demo, see
+[Desktop window composition](../docs/window-composition.md).

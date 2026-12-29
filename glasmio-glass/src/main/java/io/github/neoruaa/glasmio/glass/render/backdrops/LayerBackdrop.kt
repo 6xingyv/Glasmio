@@ -38,11 +38,13 @@ private val DefaultOnDraw: ContentDrawScope.() -> Unit = { drawContent() }
 
 @Composable
 fun rememberLayerBackdrop(
-    graphicsLayer: GraphicsLayer = rememberGraphicsLayer(),
-    onDraw: ContentDrawScope.() -> Unit = DefaultOnDraw
+    graphicsLayer: GraphicsLayer? = null,
+    onDraw: ContentDrawScope.() -> Unit = DefaultOnDraw,
 ): LayerBackdrop {
-    return remember(graphicsLayer, onDraw) {
-        LayerBackdrop(graphicsLayer, onDraw)
+    val capture = graphicsLayer ?: rememberGraphicsLayer()
+    val internalRecording = graphicsLayer == null && onDraw === DefaultOnDraw
+    return remember(capture, onDraw, internalRecording) {
+        LayerBackdrop(capture, onDraw).apply { ownsViewportReplay = internalRecording }
     }
 }
 
@@ -69,6 +71,7 @@ class LayerBackdrop @JvmOverloads internal constructor(
 
     internal val recordsContent: Boolean = onDraw === DefaultOnDraw
     internal var staticContent = false
+    internal var ownsViewportReplay = false
     internal var recordingRevision = 0L
         private set
 

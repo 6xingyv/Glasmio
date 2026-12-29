@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from uuid import uuid4
 import zipfile
 
 from generate_sf_symbol_catalog import EXCLUDED_DIRECTORIES, read_entries
@@ -193,6 +194,28 @@ def package(args, directory):
           f'{shards.number} shards, {size:,} bytes).')
 
 
+def install_assets(staging, installed):
+    if os.name != 'nt':
+        if installed.exists():
+            shutil.rmtree(installed)
+        staging.rename(installed)
+        return
+
+    # On Windows, Python's private tempfile ACL is preserved on rename. Copy
+    # to a sibling that inherits the Gradle output ACL before publishing it.
+    replacement = installed.with_name(f'.{installed.name}-publish-{uuid4().hex}')
+    replacement.mkdir()
+    try:
+        for asset in staging.iterdir():
+            shutil.copyfile(asset, replacement / asset.name)
+        if installed.exists():
+            shutil.rmtree(installed)
+        replacement.rename(installed)
+    finally:
+        if replacement.exists():
+            shutil.rmtree(replacement)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog', type=Path, required=True)
@@ -210,10 +233,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='.sfcompose-', dir=namespace) as temporary:
         staging = Path(temporary) / 'sfcompose'
         package(args, staging)
-        installed = namespace / 'sfcompose'
-        if installed.exists():
-            shutil.rmtree(installed)
-        staging.rename(installed)
+        install_assets(staging, namespace / 'sfcompose')
         private = namespace / 'sfcompose-private'
         if args.private_keep:
             if not args.private_catalog:
@@ -223,9 +243,7 @@ def main():
                 catalog=args.private_catalog, font_catalog=args.font_catalog,
                 source=[], keep=args.private_keep, exact=True
             ), staged_private)
-            if private.exists():
-                shutil.rmtree(private)
-            staged_private.rename(private)
+            install_assets(staged_private, private)
         elif private.exists():
             shutil.rmtree(private)
 

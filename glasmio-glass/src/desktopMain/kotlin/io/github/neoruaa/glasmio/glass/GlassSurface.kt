@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -51,6 +52,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
@@ -88,6 +90,9 @@ import androidx.compose.ui.modifier.modifierLocalProvider
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
@@ -1020,6 +1025,19 @@ internal fun Modifier.navigationGlassBackgroundResolved(
     )
 }
 
+// Keep the conditional recording out of GlassSurface's large Compose method;
+// ProGuard 7.8.0 can regenerate invalid frames for that method's reused local slots.
+@Composable
+@NonRestartableComposable
+private fun rememberGlassSurfaceLensRecording(
+    exportedBackdrop: LayerBackdrop?,
+    source: ControlLensSurfaceSource,
+    sharesContactSurface: Boolean,
+    sharesToolbarSurface: Boolean,
+): LayerBackdrop? = exportedBackdrop ?: if (source.inUse && !sharesContactSurface && !sharesToolbarSurface) {
+    rememberLayerBackdrop()
+} else null
+
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
@@ -1065,7 +1083,7 @@ fun GlassSurface(
     val environmentDark = colors.isDark
     val navigationMaterial = (material != null || emphasis == GlassEmphasis.Prominent || navigationSurfaceColor == null) &&
         sampleBackdrop && appearance.usesBackdrop
-    val accentDetailAction = detailAction && resolvedStyle == GlassSurfaceStyle.Navigation &&
+    val accentDetailAction = enabled && detailAction && resolvedStyle == GlassSurfaceStyle.Navigation &&
         emphasis == GlassEmphasis.Prominent && navigationSurfaceColor == null &&
         sampleBackdrop && appearance.usesBackdrop
     val innerShadows = rememberNavigationInnerShadows(
@@ -1132,9 +1150,9 @@ fun GlassSurface(
     val lensSource = remember(parentLensBackdrop, colors.groupedBackground) {
         ControlLensSurfaceSource(parentLensBackdrop, colors.groupedBackground)
     }
-    val lensRecording = exportedBackdrop ?: if (lensSource.inUse && !sharesContactSurface && !sharesToolbarSurface) {
-        rememberLayerBackdrop()
-    } else null
+    val lensRecording = rememberGlassSurfaceLensRecording(
+        exportedBackdrop, lensSource, sharesContactSurface, sharesToolbarSurface,
+    )
     SideEffect { lensSource.recording = sharedLensBackdrop ?: lensRecording }
     val inheritedLuminance = LocalBackdropLuminance.current.takeIf { sharesToolbarSurface || sharesContactSurface }
     val materialContext = rememberGlassMaterialContext(sampleBackdrop,
@@ -1144,8 +1162,8 @@ fun GlassSurface(
     val materialDark = materialContext.isDark
     val materialDarkFraction = materialContext.darkFraction
     val isLight = !materialDark
-    LaunchedEffect(interactiveHighlight, cancelPressFeedback, pressResetKey) {
-        if (cancelPressFeedback || pressResetKey != null) interactiveHighlight.cancelPress()
+    LaunchedEffect(interactiveHighlight, enabled, cancelPressFeedback, pressResetKey) {
+        if (!enabled || cancelPressFeedback || pressResetKey != null) interactiveHighlight.cancelPress()
     }
     val surfaceColor = when (emphasis) {
         GlassEmphasis.Regular -> colors.container
@@ -1178,15 +1196,16 @@ fun GlassSurface(
     // Keep the material/effect nodes stable while each draw still invokes the current owner.
     val currentPressHighlight = rememberUpdatedState(pressHighlight)
     val currentVisualBoundsChanged = rememberUpdatedState(onVisualBoundsChanged)
-    val pressProgressState = remember(interactiveHighlight) {
+    val pressProgressState = remember(interactiveHighlight, enabled) {
         derivedStateOf(structuralEqualityPolicy()) {
-            currentPressHighlight.value?.invoke()?.progress ?: interactiveHighlight.pressProgress
+            if (!enabled) 0f else currentPressHighlight.value?.invoke()?.progress ?: interactiveHighlight.pressProgress
         }
     }
     val shapeProvider = remember(shape) { { shape } }
-    val pressTransform: GraphicsLayerScope.() -> Unit = remember(interactiveHighlight, toolbarMember, onClick != null, nativeNavigationFlex) {
+    val pressTransform: GraphicsLayerScope.() -> Unit = remember(interactiveHighlight, toolbarMember, onClick != null, nativeNavigationFlex, enabled) {
         {
-            if (toolbarMember != null) toolbarMember.applyPressTransform(this) else applyGlassDragScale(
+            if (!enabled) Unit
+            else if (toolbarMember != null) toolbarMember.applyPressTransform(this) else applyGlassDragScale(
                 pressProgress = interactiveHighlight.pressProgress,
                 offset = interactiveHighlight.offset,
                 nativeButtonLift = onClick != null,
@@ -1314,7 +1333,7 @@ fun GlassSurface(
                 backdropSamplingScale = backdropSamplingScale,
                 prominentTint = containerColor.copy(alpha = 1f).takeIf { emphasis == GlassEmphasis.Prominent },
                 luminanceState = luminance.takeIf { adaptive && inheritedLuminance == null },
-                sampledPressHighlight = { size ->
+                sampledPressHighlight = if (enabled) ({ size ->
                     val press = currentPressHighlight.value?.invoke() ?: run {
                         val position = interactiveHighlight.highlightPosition(size)
                         GlassPressHighlight(interactiveHighlight.pressProgress,
@@ -1322,7 +1341,7 @@ fun GlassSurface(
                             interactiveHighlight.glowProgress, interactiveHighlight.dissipationProgress)
                     }
                     SampledPressHighlight(press, Rect(Offset.Zero, size))
-                },
+                }) else null,
             )
         }
     }
@@ -1382,14 +1401,22 @@ fun GlassSurface(
         val anchor = menuAnchor
         Box(
             modifier = surfaceModifier
+                .glassMouseHover(shape, environmentDark, enabled && onClick != null && !cancelPressFeedback) {
+                    interactiveHighlight.isPressed || pressProgressState.value > 0.001f
+                }
                 .then(
-                    if (sharesToolbarSurface || sharesContactSurface) Modifier
+                    if (!enabled || sharesToolbarSurface || sharesContactSurface) Modifier
                     else if (pressHighlight != null) externalHighlightModifier
                     else if ((onClick != null || observeChildPress || pressInteraction != null) && enabled)
                         interactiveHighlight.modifier else Modifier,
                 )
                 .then(
-                    if (onClick != null) {
+                    if (onClick != null && !enabled) {
+                        Modifier.semantics(mergeDescendants = true) {
+                            disabled()
+                            role = Role.Button
+                        }
+                    } else if (onClick != null) {
                         val clickAction = if (anchor == null) onClick else ({
                             anchor.captureOpeningPress()
                             onClick()
@@ -1452,6 +1479,10 @@ fun GlassSurface(
                             contentAlignment = contentAlignment,
                             content = content,
                         )
+                    } else if (!enabled && onClick != null) {
+                        // Palette replacement alone cannot dim caller-provided colors, packed
+                        // symbols or artwork. Keep the glass face live and dim only its foreground.
+                        Box(Modifier.alpha(0.45f), contentAlignment = contentAlignment, content = content)
                     } else {
                         content()
                     }

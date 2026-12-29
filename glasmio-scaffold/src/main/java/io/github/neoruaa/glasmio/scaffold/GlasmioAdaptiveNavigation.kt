@@ -33,6 +33,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalFocusManager
@@ -128,18 +129,27 @@ private class SidebarConsumedInsets(private val occupied: () -> Int) : WindowIns
 enum class GlasmioNavigationLayout { BottomBar, TopTabs }
 enum class GlasmioSidebarTransition { Automatic, SplitView }
 
+@Composable
+private fun currentNavigationViewport(): Pair<Int, Int> {
+    val measured = LocalWindowInfo.current.containerDpSize
+    if (measured.width > 0.dp && measured.height > 0.dp)
+        return measured.width.value.toInt() to measured.height.value.toInt()
+    val configuration = LocalConfiguration.current
+    return configuration.screenWidthDp to configuration.screenHeightDp
+}
+
 /** Uses bottom bars in portrait and short landscape windows, and top tabs in wide landscape. */
 @Composable
 fun glasmioNavigationLayout(): GlasmioNavigationLayout {
-    val window = LocalConfiguration.current
-    return adaptiveNavigationLayout(window.screenWidthDp, window.screenHeightDp)
+    val (width, height) = currentNavigationViewport()
+    return adaptiveNavigationLayout(width, height)
 }
 
 /** Resolves the bottom bar's presentation from the current window dimensions. */
 @Composable
 fun glasmioNavigationBarStyle(): GlasmioNavigationBarStyle {
-    val window = LocalConfiguration.current
-    return adaptiveNavigationBarStyle(window.screenWidthDp, window.screenHeightDp)
+    val (width, height) = currentNavigationViewport()
+    return adaptiveNavigationBarStyle(width, height)
 }
 
 @Composable

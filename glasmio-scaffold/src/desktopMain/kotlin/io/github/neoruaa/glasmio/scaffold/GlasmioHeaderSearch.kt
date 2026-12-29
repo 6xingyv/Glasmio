@@ -104,6 +104,7 @@ internal fun GlasmioHeaderSearchLayer(group: GlasmioHeaderGroup, originInWindow:
         content = {
             GlasmioToolbarActionHost(
                 modifier = Modifier.testTag("GlasmioHeaderSearchMorph")
+                    .then(glasmioDesktopCaptionControl())
                     .graphicsLayer { outsets = LayerOutsets(64.dp, 64.dp, 64.dp, 64.dp) },
                 style = GlasmioToolbarActionStyle.Separated,
                 separationProgress = cancelRevealProgress(progress),

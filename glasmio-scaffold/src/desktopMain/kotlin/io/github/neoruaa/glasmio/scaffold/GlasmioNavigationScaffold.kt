@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
@@ -213,10 +214,24 @@ private class PageTitleRegistry {
 
 private val LocalPageTitles = staticCompositionLocalOf<PageTitleRegistry?> { null }
 
+/** The original solid page color, drawn once at the scroll edge of a native transparent page. */
+val LocalGlasmioPageEdgeTint = staticCompositionLocalOf { Color.Unspecified }
+
 @Composable
 private fun navigationHeaderHorizontalMargin(): Dp =
     if (usesHorizontalNavigationBar()) GlasmioAdaptiveNavigationDefaults.HorizontalLayoutSideMargin
     else IosPageHorizontalPadding
+
+@Composable
+private fun navigationHeaderCaptionInsets(headerTop: Dp): WindowInsets {
+    val caption = LocalGlasmioDesktopCaptionContentInsets.current
+    fun Dp.validExtent(): Dp = takeIf { it.value.isFinite() && it > 0.dp } ?: 0.dp
+    val overlapsCaption = headerTop < caption.bottom.validExtent()
+    return WindowInsets(
+        left = if (overlapsCaption) caption.left.validExtent() else 0.dp,
+        right = if (overlapsCaption) caption.right.validExtent() else 0.dp,
+    )
+}
 
 /**
  * Place after a page's body inside its navigation entry. The title follows that page's transform,
@@ -258,56 +273,97 @@ fun GlasmioPageTitle(entryKey: Any, modifier: Modifier = Modifier) {
     }
     val colors = spec.colors ?: LocalGlassColors.current
     val horizontalMargin = navigationHeaderHorizontalMargin()
+    val direction = LocalLayoutDirection.current
+    val rtl = direction == LayoutDirection.Rtl
+    val sidebar = LocalGlasmioSidebarInsets.current
+    val sidebarLeft = sidebar.getLeft(density, direction)
+    val sidebarRight = sidebar.getRight(density, direction)
+    val headerInsets = navigationHeaderCaptionInsets(
+        WindowInsets.glasmioPageHeaderInsets.asPaddingValues().calculateTopPadding(),
+    )
+    // The page viewport already excludes the reserved sidebar. Caption bounds
+    // constrain the title only where they extend into that viewport.
+    val leftExtra = (headerInsets.getLeft(density, direction) - sidebarLeft).coerceAtLeast(0)
+    val rightExtra = (headerInsets.getRight(density, direction) - sidebarRight).coerceAtLeast(0)
     CompositionLocalProvider(LocalGlassColors provides colors, LocalContentColor provides colors.content) {
         BoxWithConstraints(modifier.fillMaxWidth().glasmioAdaptiveContent()
             .windowInsetsPadding(WindowInsets.glasmioPageHeaderInsets)
             .height(GlasmioToolbarDefaults.Height).padding(horizontal = horizontalMargin)) {
-            val availableWidthPx = with(density) { maxWidth.toPx() }
-            val safeStartPx = with(density) { (leading.toDp() + if (leading > 0) 8.dp else 0.dp).toPx() }
-            val safeEndPx = with(density) { (trailing.toDp() + if (trailing > 0) 8.dp else 0.dp).toPx() }
-            val safeRightPx = availableWidthPx - safeEndPx
-            fun fitsCentered(width: Int?): Boolean {
-                if (width == null) return true
-                val centeredLeft = (availableWidthPx - width) / 2f
-                return centeredLeft >= safeStartPx && centeredLeft + width <= safeRightPx
-            }
-            val titleSqueezed = !startsAtLeading && !fitsCentered(titleWidthPx)
-            val subtitleSqueezed = !startsAtLeading && !fitsCentered(subtitleWidthPx)
-            val safeModifier = Modifier.fillMaxWidth().padding(
-                start = with(density) { safeStartPx.toDp() },
-                end = with(density) { safeEndPx.toDp() },
-            )
-            Column(
-                Modifier.align(if (startsAtLeading) Alignment.CenterStart else Alignment.Center)
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = (spec.scrollState?.collapseProgress?.invoke() ?: 1f).coerceIn(0f, 1f) },
-                horizontalAlignment = if (startsAtLeading) Alignment.Start else Alignment.CenterHorizontally,
-            ) {
-                GlasmioToolbarTitle(
-                    text = spec.title,
-                    style = titleStyle,
-                    modifier = if (startsAtLeading || titleSqueezed) safeModifier else Modifier.fillMaxWidth(),
-                    textAlign = when {
-                        startsAtLeading -> TextAlign.Start
-                        titleSqueezed -> TextAlign.End
-                        else -> TextAlign.Center
-                    },
+            val viewport = with(density) { maxWidth.roundToPx() }
+            val gap = with(density) { 8.dp.roundToPx() }
+            val leadingWidth = leading + if (leading > 0) gap else 0
+            val trailingWidth = trailing + if (trailing > 0) gap else 0
+            val leftActions = if (rtl) trailingWidth else leadingWidth
+            val rightActions = if (rtl) leadingWidth else trailingWidth
+            val leftBound = (leftExtra + leftActions).coerceAtMost(viewport)
+            val rightBound = (viewport - rightExtra - rightActions).coerceIn(leftBound, viewport)
+            val center = viewport / 2f
+            val leadingModifier = with(density) {
+                Modifier.fillMaxWidth().absolutePadding(
+                    left = leftBound.toDp(), right = (viewport - rightBound).toDp(),
                 )
-                spec.subtitle?.let {
+            }
+            val naturalWidth = maxOf(titleWidthPx, subtitleWidthPx ?: 0)
+            val lane = rightBound - leftBound
+            val minMarquee = with(density) { 96.dp.roundToPx() }
+            val revealSlop = with(density) { 4.dp.roundToPx() }
+            var marqueeAllowed by remember(entryKey, spec.title, spec.subtitle) { mutableStateOf(false) }
+            val fitsIntact = naturalWidth > 0 && lane >= naturalWidth
+            val allowMarquee = lane >= minMarquee + if (marqueeAllowed) 0 else revealSlop
+            SideEffect { marqueeAllowed = allowMarquee }
+            // Never draw through an action, even during a fast resize. A short
+            // intact title does not need the minimum scrolling viewport.
+            if (!startsAtLeading && !fitsIntact && !allowMarquee) return@BoxWithConstraints
+            val titleFade = if (startsAtLeading || fitsIntact) 1f
+                else ((lane - minMarquee) / with(density) { 12.dp.toPx() }).coerceIn(0f, 1f)
+            Column(
+                Modifier.align(Alignment.Center)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = titleFade * (spec.scrollState?.collapseProgress?.invoke() ?: 1f).coerceIn(0f, 1f)
+                    },
+            ) {
+                if (startsAtLeading) {
                     GlasmioToolbarTitle(
-                        text = it,
-                        style = subtitleStyle,
-                        modifier = if (startsAtLeading || subtitleSqueezed) safeModifier else Modifier.fillMaxWidth(),
-                        color = LocalGlassColors.current.secondaryContent,
-                        textAlign = when {
-                            startsAtLeading -> TextAlign.Start
-                            subtitleSqueezed -> TextAlign.End
-                            else -> TextAlign.Center
-                        },
+                        text = spec.title, style = titleStyle, modifier = leadingModifier,
+                        color = colors.content, textAlign = TextAlign.Start,
                     )
+                    spec.subtitle?.let {
+                        GlasmioToolbarTitle(
+                            text = it, style = subtitleStyle, modifier = leadingModifier,
+                            color = colors.secondaryContent, textAlign = TextAlign.Start,
+                        )
+                    }
+                } else {
+                    CenteredPageTitleLine(spec.title, titleStyle, colors.content, titleWidthPx, center, leftBound, rightBound)
+                    spec.subtitle?.let {
+                        CenteredPageTitleLine(it, subtitleStyle, colors.secondaryContent, subtitleWidthPx ?: 0, center, leftBound, rightBound)
+                    }
                 }
             }
         }
+    }
+}
+
+/** Center the intact line, then give the existing marquee only the spare viewport. */
+@Composable
+private fun CenteredPageTitleLine(
+    text: String,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    naturalWidth: Int,
+    center: Float,
+    leftBound: Int,
+    rightBound: Int,
+) {
+    val width = naturalWidth.coerceAtMost(rightBound - leftBound)
+    val x = (center - width / 2f).roundToInt().coerceIn(leftBound, rightBound - width)
+    val density = LocalDensity.current
+    Box(Modifier.fillMaxWidth(), contentAlignment = AbsoluteAlignment.CenterLeft) {
+        GlasmioToolbarTitle(
+            text = text, style = style, color = color, textAlign = TextAlign.Center,
+            modifier = Modifier.absoluteOffset { IntOffset(x, 0) }.width(with(density) { width.toDp() }),
+        )
     }
 }
 
@@ -318,7 +374,7 @@ fun GlasmioNavigationScaffold(
     header: @Composable (entryKey: Any) -> GlasmioHeaderSpec,
     modifier: Modifier = Modifier,
     bottomBar: @Composable BoxScope.() -> Unit = {},
-    /** Centered regular-width navigation, bounded by the measured shared button groups. */
+    /** Full-window centered until the measured shared controls require a lateral shift. */
     topBar: (@Composable (availableWidth: Dp) -> Unit)? = null,
     /** Natural width of the top navigation surface, used to decide when actions must fold. */
     topBarPreferredWidth: Dp? = null,
@@ -335,7 +391,8 @@ fun GlasmioNavigationScaffold(
     CompositionLocalProvider(LocalPageTitles provides titles) {
         Box(modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().layerBackdrop(backdrop, reuseContent = true).trackBackdropPosition(backdrop)
-                .background(LocalGlassColors.current.groupedBackground)) { content(padding) }
+                .background(if (LocalGlasmioDefaultWindowBackdrop.current) Color.Transparent
+                    else LocalGlassColors.current.groupedBackground)) { content(padding) }
             GlasmioNavigationHeaderOverlay(
                 motion = motion,
                 header = header,
@@ -386,6 +443,10 @@ private fun BoxScope.GlasmioNavigationHeaderOverlay(
     }
     titles.hasTopTabs = topBar != null && !(adaptive?.usesTabMorph == true && adaptive.motion.expanded)
     SideEffect { titles.update(frame, source, target) }
+    val captionInsets = navigationHeaderCaptionInsets(headerTop)
+    // The frame/backdrop keeps its full viewport. Apply physical exclusion to
+    // the control slots only, without stacking it on an already absent sidebar pane.
+    val headerInsets = LocalGlasmioSidebarInsets.current.union(captionInsets)
     GlasmioBackdropProvider(backdrop) {
         val owner = if (frame.phase == GlasmioNavigationPhase.Tracking || frame.phase == GlasmioNavigationPhase.Canceling) source else target
         CompositionLocalProvider(LocalGlassColors provides (owner.colors ?: LocalGlassColors.current)) {
@@ -396,12 +457,12 @@ private fun BoxScope.GlasmioNavigationHeaderOverlay(
                 titles,
                 topBar != null,
                 forceTopBarOverflow,
-                Modifier.fillMaxWidth().glasmioAdaptiveContent().padding(top = headerTop),
+                Modifier.fillMaxWidth().windowInsetsPadding(headerInsets).padding(top = headerTop),
             )
             if (topBar != null) {
                 GlasmioTopNavigationSlot(
                     frame, source, target, titles, headerTop, topBar, topBarPreferredWidth,
-                    forceTopBarOverflow,
+                    forceTopBarOverflow, captionInsets,
                     onOverflowNeeded = { if (!forceTopBarOverflow) forceTopBarOverflow = true },
                     onLayoutWidthChanged = { forceTopBarOverflow = false },
                 )
@@ -421,6 +482,7 @@ private fun GlasmioTopNavigationSlot(
     content: @Composable (Dp) -> Unit,
     preferredWidth: Dp?,
     forceOverflow: Boolean,
+    captionInsets: WindowInsets,
     onOverflowNeeded: () -> Unit,
     onLayoutWidthChanged: () -> Unit,
 ) {
@@ -445,70 +507,82 @@ private fun GlasmioTopNavigationSlot(
     var lastTrailingSide by remember { mutableStateOf(0.dp) }
     val leadingSide = if (ready) with(density) { maxOf(sides[0] ?: 0, sides[2] ?: 0).toDp() } else lastLeadingSide
     val trailingSide = if (ready) with(density) { maxOf(sides[1] ?: 0, sides[3] ?: 0).toDp() } else lastTrailingSide
-    val side = maxOf(leadingSide, trailingSide)
     SideEffect {
         if (ready) {
             lastLeadingSide = leadingSide
             lastTrailingSide = trailingSide
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = headerTop).height(GlasmioToolbarDefaults.Height)
+    val direction = LocalLayoutDirection.current
+    val captionLeft = captionInsets.getLeft(density, direction)
+    val captionRight = captionInsets.getRight(density, direction)
+    // Caption insets are physical; button group widths are logical. On Windows
+    // the caption plus account controls normally fill the right first. RTL or
+    // macOS may use the opposite side without moving the full-window center.
+    val leftSide = if (direction == LayoutDirection.Ltr) leadingSide else trailingSide
+    val rightSide = if (direction == LayoutDirection.Ltr) trailingSide else leadingSide
+    var naturalClientFloor by remember(frame.fromEntryKey, frame.toEntryKey, preferredWidth, density, direction) {
+        mutableStateOf<Float?>(null)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()
+        .padding(top = headerTop).height(GlasmioToolbarDefaults.Height)
         .graphicsLayer { alpha = if (ready || lastLeadingSide > 0.dp || lastTrailingSide > 0.dp) 1f else 0f },
-        contentAlignment = Alignment.TopStart,
+        contentAlignment = Alignment.TopCenter,
     ) {
-        // Folded widths cannot decide whether the natural actions fit after a resize.
-        // Remeasure the unfolded endpoints once against the new safe viewport.
-        LaunchedEffect(maxWidth) { if (forceOverflow) onLayoutWidthChanged() }
-        val centeredInset = IosPageHorizontalPadding + side + if (side > 0.dp) 8.dp else 0.dp
-        val centeredWidth = (maxWidth - centeredInset * 2).coerceAtLeast(0.dp)
-        val asymmetricStart = IosPageHorizontalPadding + leadingSide + if (leadingSide > 0.dp) 8.dp else 0.dp
-        val asymmetricEnd = IosPageHorizontalPadding + trailingSide + if (trailingSide > 0.dp) 8.dp else 0.dp
-        val asymmetricWidth = (maxWidth - asymmetricStart - asymmetricEnd).coerceAtLeast(0.dp)
-        val preferredPx = preferredWidth?.let { with(density) { it.toPx() } }
-        val centeredPx = with(density) { centeredWidth.toPx() }
-        val asymmetricPx = with(density) { asymmetricWidth.toPx() }
-        val squeezeToRemainingSpace = preferredPx != null &&
-            preferredPx > centeredPx && preferredPx <= asymmetricPx
-        // Do not decide overflow from an in-flight endpoint measurement. During a
-        // navigation transition the retained action host briefly reports its old
-        // or zero-width geometry; folding from that transient value leaves the
-        // target page stuck with an unnecessary ellipsis after it settles.
-        if (ready && frame.phase == GlasmioNavigationPhase.Idle &&
-            !forceOverflow && preferredPx != null && preferredPx > asymmetricPx) {
-            SideEffect { onOverflowNeeded() }
+        val viewport = with(density) { maxWidth.toPx() }
+        val leftActions = with(density) {
+            (IosPageHorizontalPadding + leftSide + if (leftSide > 0.dp) 8.dp else 0.dp).toPx()
         }
-        val startBound = if (squeezeToRemainingSpace) with(density) { asymmetricStart.toPx() } else with(density) { centeredInset.toPx() }
-        val endBound = if (squeezeToRemainingSpace) with(density) { asymmetricEnd.toPx() } else with(density) { centeredInset.toPx() }
-        val maxAvailablePx = if (squeezeToRemainingSpace) asymmetricPx else centeredPx
-        val renderedWidthPx = preferredPx?.coerceAtMost(maxAvailablePx) ?: maxAvailablePx
-        // Keep the tab bar centered in the full toolbar whenever possible. If the
-        // side actions make that unsafe, clamp only the centered origin to the
-        // remaining safe interval; do not center it inside the whole asymmetric
-        // interval, which would push it much farther than the actions require.
-        val viewportWidthPx = with(density) { maxWidth.toPx() }
-        val centeredOriginPx = (viewportWidthPx - renderedWidthPx) / 2f
-        val maxOriginPx = (viewportWidthPx - endBound - renderedWidthPx).coerceAtLeast(startBound)
-        val originPx = centeredOriginPx.coerceIn(startBound, maxOriginPx)
-        val presentedCenter = animateFloatAsState(
-            targetValue = originPx + renderedWidthPx / 2f,
+        val rightActions = with(density) {
+            (IosPageHorizontalPadding + rightSide + if (rightSide > 0.dp) 8.dp else 0.dp).toPx()
+        }
+        val leftBound = (captionLeft + leftActions).coerceIn(0f, viewport)
+        val rightBound = (viewport - captionRight - rightActions).coerceIn(leftBound, viewport)
+        val lane = rightBound - leftBound
+        val preferredPx = preferredWidth?.let { with(density) { it.toPx() } }
+
+        // First spend the actual free space on the other side. If the action
+        // groups really do need to fold, remember their unfurled threshold so
+        // that each pixel of a drag does not briefly bring them back.
+        val clientWithoutCaption = viewport - captionLeft - captionRight
+        if (ready && frame.phase == GlasmioNavigationPhase.Idle && preferredPx != null) {
+            if (!forceOverflow && preferredPx > lane) {
+                SideEffect {
+                    naturalClientFloor = preferredPx + leftActions + rightActions
+                    onOverflowNeeded()
+                }
+            } else if (forceOverflow && naturalClientFloor?.let { clientWithoutCaption >= it + 2f } == true) {
+                SideEffect { onLayoutWidthChanged() }
+            }
+        }
+        val fittedWidth = preferredPx?.coerceAtMost(lane) ?: lane
+        fun clampOrigin(ideal: Float, width: Float) =
+            ideal.coerceIn(leftBound, (rightBound - width).coerceAtLeast(leftBound))
+        val fittedCenterOrigin = (viewport - fittedWidth) / 2f
+        val presentedOffset by animateFloatAsState(
+            targetValue = clampOrigin(fittedCenterOrigin, fittedWidth) - fittedCenterOrigin,
             animationSpec = GlasmioHeaderCollapseDefaults.Spring,
-            label = "TopTabsCenter",
+            label = "TopTabsOffset",
         )
         val presentedWidth by animateFloatAsState(
-            targetValue = renderedWidthPx,
+            targetValue = fittedWidth,
             animationSpec = GlasmioHeaderCollapseDefaults.Spring,
             label = "TopTabsWidth",
         )
-        val widthPx = presentedWidth.coerceIn(0f, viewportWidthPx)
+        // Clamp animation overshoot too. The centered reference is still the
+        // entire viewport, not the midpoint of the remaining asymmetric lane.
+        val widthPx = presentedWidth.coerceIn(0f, lane)
+        val idealOrigin = (viewport - widthPx) / 2f
+        val offsetPx = clampOrigin(idealOrigin + presentedOffset, widthPx) - idealOrigin
         val availableWidth = with(density) { widthPx.toDp() }
         if (availableWidth >= 44.dp) {
             CompositionLocalProvider(LocalGlasmioTabBarPresentation provides
                 (adaptive?.tabPresentation ?: LocalGlasmioTabBarPresentation.current)) {
                 Box(
                     Modifier.fillMaxHeight()
+                        .absoluteOffset { IntOffset(offsetPx.roundToInt(), 0) }
                         .width(availableWidth)
-                        // Keep width changes centered on the presented position.
-                        .offset { IntOffset((presentedCenter.value - widthPx / 2f).roundToInt(), 0) },
+                        .then(glasmioDesktopCaptionControl()),
                     contentAlignment = Alignment.Center,
                 ) {
                     content(availableWidth)
@@ -635,6 +709,8 @@ fun GlasmioPageBody(
     val solidFadeBackground = if (backgroundBrush == null && background == null && backgroundColor.alpha == 1f) {
         backgroundColor
     } else androidx.compose.ui.graphics.Color.Unspecified
+    val boundedScrollFade = LocalGlasmioSrcOverPageForeground.current && !captureFullBackdrop &&
+        backgroundColor == Color.Transparent && backgroundBrush == null
     Box(modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize()
@@ -652,7 +728,10 @@ fun GlasmioPageBody(
             ) { background?.invoke(this) }
             Box(
                 Modifier.fillMaxSize()
-                    .scrollEdgeContentFade(topBarBlurProgress, headerHeight, headerTop = headerTop, solidBackgroundColor = solidFadeBackground),
+                    .then(
+                        if (boundedScrollFade) Modifier.srcOverForegroundScrollEdgeContentFade(topBarBlurProgress, headerHeight, headerTop)
+                        else Modifier.scrollEdgeContentFade(topBarBlurProgress, headerHeight, headerTop = headerTop, solidBackgroundColor = solidFadeBackground),
+                    ),
             ) {
                 GlasmioOverscrollHost {
                     Box(Modifier.fillMaxSize()
@@ -664,14 +743,29 @@ fun GlasmioPageBody(
                 }
             }
         }
-        Box(
-            Modifier.fillMaxWidth().glasmioAdaptiveContent().height(headerHeight + if (appearance.usesBackdrop) 34.dp else 0.dp)
-                .then(if (appearance.usesBackdrop) {
-                    Modifier.progressiveBlurBackdrop(pageBackdrop, active = blurActive, alpha = topBarBlurProgress)
-                } else {
-                    Modifier.graphicsLayer { alpha = topBarBlurProgress().coerceIn(0f, 1f) }.background(backgroundColor.copy(alpha = 1f))
-                }),
-        )
+        val edge = Modifier.fillMaxWidth().glasmioAdaptiveContent()
+            .height(headerHeight + if (appearance.usesBackdrop) 34.dp else 0.dp)
+        if (appearance.usesBackdrop) {
+            val transparentBackground = backgroundColor == Color.Transparent && backgroundBrush == null
+            val edgeTint = if (transparentBackground) LocalGlasmioPageEdgeTint.current else Color.Unspecified
+            if (edgeTint != Color.Unspecified && edgeTint.alpha == 1f) {
+                // Keep the same foreground capture/blur. Draw its normal opaque-page
+                // tint once at the end, outside the shared recording and optical underlay.
+                Box(edge) {
+                    Box(Modifier.matchParentSize().progressiveBlurBackdrop(pageBackdrop, blurActive, topBarBlurProgress))
+                    Box(Modifier.matchParentSize()
+                        .scrollEdgeContentFade(topBarBlurProgress, headerHeight, headerTop, edgeTint))
+                }
+            } else {
+                GlasmioProgressivePageBackdrop(
+                    edge, pageBackdrop, blurActive, topBarBlurProgress,
+                    usePrivateOptics = transparentBackground,
+                )
+            }
+        } else {
+            Box(edge.graphicsLayer { alpha = topBarBlurProgress().coerceIn(0f, 1f) }
+                .background(backgroundColor.copy(alpha = 1f)))
+        }
         if (showScrollBar && scrollBarState != null && scrollBarState !== enclosingScrollBar) {
             PageScrollBar(scrollBarState, contentPadding, reverseScrolling)
         }
@@ -1024,7 +1118,7 @@ private fun HeaderGroup(
             val presence = state.presence.value.coerceIn(0f, 1f)
             val sx = if (reduced.value) 1f else state.pulse.scale(state.width.value, pointLimit, true)
             val sy = if (reduced.value) 1f else state.pulse.scale(height, pointLimit, false)
-            val appearScale = if (reduced.value) 1f else 1.2f - .2f * presence
+            val appearScale = toolbarPresenceScale(presence, reduced.value)
             val xScale = sx * appearScale
             val yScale = sy * appearScale
             ToolbarActionTransform(
@@ -1038,7 +1132,7 @@ private fun HeaderGroup(
     GlasmioToolbarActionHost(
         modifier = Modifier.testTag("GlasmioHeaderGroup:${fallback.key}")
             .onGloballyPositioned { coordinates -> search?.sourceBounds = coordinates.boundsInWindow() }
-            .then(if (searchOwnsSurface) Modifier.clearAndSetSemantics {} else Modifier)
+            .then(if (searchOwnsSurface) Modifier.clearAndSetSemantics {} else glasmioDesktopCaptionControl())
             .graphicsLayer {
                 motionRevision
                 alpha = if (searchOwnsSurface) 0f else state.presence.value.coerceIn(0f, 1f)
@@ -1072,13 +1166,13 @@ private fun HeaderGroup(
                         .graphicsLayer {
                             motionRevision
                             val p = layer.visibility.value
-                            scaleX = if (reduced.value) 1f else .2f + .8f * p
-                            scaleY = if (reduced.value) 1f else .2f + .8f * p
+                            scaleX = toolbarGlyphScale(p, reduced.value)
+                            scaleY = toolbarGlyphScale(p, reduced.value)
                         }.drawWithContent {
                             motionRevision
                             val p = layer.visibility.value
                             val alpha = p.coerceIn(0f, 1f)
-                            val blur = if (reduced.value) 0f else 10.dp.toPx() * (1f - p).coerceIn(0f, 1f)
+                            val blur = toolbarGlyphBlur(p, reduced.value).toPx()
                             val pad = if (blur > .01f) blurPadPx else 0
                             val targetSize = IntSize(
                                 size.width.roundToInt().coerceAtLeast(1) + pad * 2,

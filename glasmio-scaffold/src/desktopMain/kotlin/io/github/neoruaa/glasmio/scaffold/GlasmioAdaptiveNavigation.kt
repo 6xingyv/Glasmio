@@ -16,12 +16,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.layout.Layout
@@ -49,6 +51,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.glass.rememberRasterizedBackdrop
+import io.github.neoruaa.glasmio.glass.rememberPrivateWindowOpticsBehind
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberSidebarBackgroundExtensionBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBarStyle
@@ -258,8 +261,12 @@ fun GlasmioAdaptiveNavigationScaffold(
     val open = layout == GlasmioNavigationLayout.TopTabs && sidebarEnabled && state.sidebarExpanded
     val coordinator = remember(state) { AdaptiveSidebarCoordinator(open) }
     val native = coordinator.motion
-    val usesTabMorph = layout == GlasmioNavigationLayout.TopTabs &&
-        sidebarTransition == GlasmioSidebarTransition.Automatic && coordinator.tabHosts > 0
+    val morphAllowed = sidebarEnabled && sidebarTransition == GlasmioSidebarTransition.Automatic
+    // Keep the last measured tab endpoint across layout oscillation or a temporarily
+    // unmounted header, and let an in-flight close finish across an actual mode change.
+    val hasTabEndpoint = coordinator.tabHosts > 0 || coordinator.measuredTabsBounds != null
+    val usesTabMorph = morphAllowed && hasTabEndpoint &&
+        (layout == GlasmioNavigationLayout.TopTabs || native.expanded || native.running)
     coordinator.usesTabMorph = usesTabMorph
     val progress = remember { Animatable(if (open) 1f else 0f) }
     LaunchedEffect(open, layout, sidebarEnabled, usesTabMorph) {
@@ -289,13 +296,15 @@ fun GlasmioAdaptiveNavigationScaffold(
     // slot. Geometry updates preserve an active spring, so a late action layout
     // can correct the endpoint without restarting or completing the morph.
     val tabsFrame = coordinator.measuredTabsBounds
-    LaunchedEffect(open, usesTabMorph, tabsFrame, sideFrame, layout, sidebarEnabled, density.density) {
-        if (!usesTabMorph || layout == GlasmioNavigationLayout.BottomBar || !sidebarEnabled) {
-            native.snapTo(false)
-        } else if (tabsFrame != null && sideFrame.width > 0f && sideFrame.height > 0f) {
+    val hasMorphGeometry = tabsFrame != null && sideFrame.width > 0f && sideFrame.height > 0f
+    LaunchedEffect(morphAllowed, tabsFrame, sideFrame, density.density) {
+        if (morphAllowed && tabsFrame != null && hasMorphGeometry) {
             native.updateGeometry(tabsFrame, sideFrame, density.density)
-            native.retarget(open)
         }
+    }
+    LaunchedEffect(morphAllowed, open, hasMorphGeometry) {
+        if (!morphAllowed) native.snapTo(false)
+        else if (hasMorphGeometry) native.retarget(open)
     }
     // Endpoint publication can occur on every layout pass. Keep clock ownership
     // separate so changing a target cannot cancel/restart its frame integration.
@@ -324,24 +333,40 @@ fun GlasmioAdaptiveNavigationScaffold(
     // Flatten only the sampling source; visible text and controls retain native resolution.
     // Both endpoints share this live plane instead of replaying nested glass filter trees.
     val extensionSource = if (extendContentUnderSidebar) rememberRasterizedBackdrop(backdrop) else backdrop
-    val sidebarBackdrop = if (extendContentUnderSidebar) rememberSidebarBackgroundExtensionBackdrop(
+    val sidebarAppBackdrop = if (extendContentUnderSidebar) rememberSidebarBackgroundExtensionBackdrop(
         source = extensionSource,
         contentBoundsInWindow = contentBoundsInWindow,
         consumerBoundsInWindow = { sideFrame.translate(coordinator.hostOrigin) },
         isLeftEdge = direction == LayoutDirection.Ltr,
     ) else backdrop
-    val morphSidebarBackdrop = if (extendContentUnderSidebar) rememberSidebarBackgroundExtensionBackdrop(
+    val sidebarBackdrop = rememberPrivateWindowOpticsBehind(sidebarAppBackdrop)
+    val morphSidebarAppBackdrop = if (extendContentUnderSidebar) rememberSidebarBackgroundExtensionBackdrop(
         source = extensionSource,
         contentBoundsInWindow = contentBoundsInWindow,
         consumerBoundsInWindow = { native.bounds.translate(coordinator.hostOrigin) },
         isLeftEdge = direction == LayoutDirection.Ltr,
     ) else backdrop
+    val morphSidebarBackdrop = rememberPrivateWindowOpticsBehind(morphSidebarAppBackdrop)
     val visibleTabBounds = remember(state, coordinator) { derivedStateOf {
         if (coordinator.usesTabMorph && (native.expanded || native.running)) null else state.tabBarBounds.value
     } }
     var sidebarLayer by remember { mutableStateOf<GraphicsLayer?>(null) }
     var sidebarLayerSize by remember { mutableStateOf(IntSize.Zero) }
     val colors = LocalGlassColors.current
+    val exposesSystemDefault = LocalGlasmioDefaultWindowBackdrop.current
+    // Only the glass face receives the optical copy. The host/background and
+    // foreground-only edge fades continue to expose the compositor's real surface.
+    val sampleSystemOptics = exposesSystemDefault && LocalGlasmioSidebarSamplesPrivateWindowOptics.current
+    val sidebarMaterialSource = if (sampleSystemOptics) sidebarBackdrop else sidebarAppBackdrop
+    val nativeSidebar = open && LocalGlasmioDesktopNativeSidebarMaterial.current
+    val sidebarOverNativeWindow = exposesSystemDefault && !nativeSidebar
+    // Keep both panes at their existing physical sizes. With verified native
+    // material, stop only the page painting underneath the visible sidebar.
+    val nativeSidebarCutout = if (nativeSidebar) Modifier.drawWithContent {
+        val left = consumed.getLeft(density, direction).toFloat().coerceIn(0f, size.width)
+        val right = (size.width - consumed.getRight(density, direction)).coerceIn(left, size.width)
+        clipRect(left = left, right = right) { this@drawWithContent.drawContent() }
+    } else Modifier
     val focusManager = LocalFocusManager.current
     var sidebarHasFocus by remember { mutableStateOf(false) }
     val hasScrimProgress = remember(usesTabMorph, native, progress) {
@@ -366,9 +391,10 @@ fun GlasmioAdaptiveNavigationScaffold(
             .onSizeChanged { viewport = it }
             .onGloballyPositioned { coordinator.hostOrigin = it.positionInWindow() }, content = {
             Box(Modifier.fillMaxSize()
+                .then(nativeSidebarCutout)
                 .then(if (contentBackdrop == null) Modifier.layerBackdrop(backdrop, reuseContent = true)
                     .trackBackdropPosition(backdrop) else Modifier)
-                .background(colors.groupedBackground)) {
+                .background(if (exposesSystemDefault) Color.Transparent else colors.groupedBackground)) {
                 content()
             }
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .2f))
@@ -387,24 +413,36 @@ fun GlasmioAdaptiveNavigationScaffold(
                 .onFocusChanged { sidebarHasFocus = it.hasFocus }.focusGroup()
                 .then(if ((if (usesTabMorph) native.expanded else open) && !blocked) Modifier else Modifier.clearAndSetSemantics {})) {
                 GlasmioSidebar(
-                    backdrop = sidebarBackdrop,
-                    backgroundAlpha = { if (usesTabMorph && native.running) 0f else 1f },
+                    // This is the layer underneath the actual sidebar face. Do not
+                    // replay the private wallpaper again under a face that already sampled it.
+                    backdrop = if (sampleSystemOptics && !nativeSidebar) sidebarAppBackdrop else sidebarBackdrop,
+                    backgroundAlpha = { if (nativeSidebar || (usesTabMorph && native.running)) 0f else 1f },
+                    materialSource = sidebarMaterialSource,
+                    materialOverNativeWindow = sidebarOverNativeWindow,
+                    samplePreviewMaterial = sampleSystemOptics && !nativeSidebar && usesTabMorph && native.running,
                     pressResetKey = if (usesTabMorph) native.running to native.expanded else open,
                     onContentPreview = if (usesTabMorph && native.running) ({ layer, size ->
                         sidebarLayer = layer
                         sidebarLayerSize = size
                     }) else null,
                     drawContentInPlace = !usesTabMorph || !native.running,
+                    sampleDisplayedMaterialOnly = true,
                 ) {
                     sidebar()
                 }
             }
             Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
                 if (usesTabMorph && native.running) {
-                    GlasmioSidebarMorphSurface(backdrop, { native.bounds }, { native.cornerRadius }, { native.materialProgress },
-                        sidebarBackdrop = morphSidebarBackdrop,
+                    GlasmioSidebarMorphSurface(
+                        backdrop = if (sampleSystemOptics) coordinator.tabsBackdrop ?: sidebarBackdrop else sidebarBackdrop,
+                        bounds = { native.bounds },
+                        cornerRadius = { native.cornerRadius },
+                        sidebarMaterialProgress = { native.materialProgress },
+                        sidebarBackdrop = if (sampleSystemOptics) morphSidebarBackdrop else morphSidebarAppBackdrop,
                         tabsColors = coordinator.tabsColors ?: LocalGlassColors.current,
-                        tabsAppearance = coordinator.tabsAppearance ?: LocalGlassAppearance.current)
+                        tabsAppearance = coordinator.tabsAppearance ?: LocalGlassAppearance.current,
+                        sidebarOverNativeWindow = sampleSystemOptics && sidebarOverNativeWindow,
+                    )
                     TabSidebarContentPreview({ coordinator.tabsLayer }, { coordinator.tabsLayerSize },
                         { native.bounds }, { native.cornerRadius }, { native.tabsPreviewProgress })
                     TabSidebarContentPreview({ sidebarLayer }, { sidebarLayerSize },

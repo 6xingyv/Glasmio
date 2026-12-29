@@ -6,25 +6,34 @@ import io.github.neoruaa.glasmio.glass.render.skiaEffect
 import io.github.neoruaa.glasmio.glass.render.SkiaProgram
 import io.github.neoruaa.glasmio.glass.render.isRenderEffectSupported
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
+import kotlin.math.floor
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.BackdropEffectScope
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
@@ -32,6 +41,7 @@ import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop
 import io.github.neoruaa.glasmio.glass.render.effects.blur
 import io.github.neoruaa.glasmio.glass.render.effects.runtimeShaderEffect
 import io.github.neoruaa.glasmio.glass.render.isRuntimeShaderSupported
+import io.github.neoruaa.glasmio.glass.render.internal.recordLayer
 
 private val ProgressiveBlurSamplingScale: (Size, Density) -> Float = { _, _ -> 0.5f }
 
@@ -310,6 +320,60 @@ fun Modifier.progressiveBlurBackdrop(
 )
 
 /**
+ * Page-edge variant for a transparent native window background. Sample the
+ * private optics as part of the color blur, but retain only the blurred page
+ * coverage; the actual window backdrop remains visible in empty pixels.
+ *
+ * Both draws use the same bounded strip and kernel. Fade belongs to the color
+ * pass; putting it on the mask as well would incorrectly square the fade.
+ */
+@Composable
+fun GlasmioProgressivePageBackdrop(
+    modifier: Modifier,
+    page: Backdrop,
+    active: Boolean,
+    alpha: () -> Float,
+    usePrivateOptics: Boolean,
+    maxRadius: Dp = 10.dp,
+) {
+    val optics = if (active && usePrivateOptics) rememberPrivateWindowOpticsBehind(page) else page
+    if (optics === page) {
+        Box(modifier.progressiveBlurBackdrop(page, active, alpha, maxRadius))
+        return
+    }
+    Box(
+        modifier.graphicsLayer {
+            clip = true
+            compositingStrategy = CompositingStrategy.Offscreen
+            this.alpha = alpha().coerceIn(0f, 1f)
+        },
+    ) {
+        Box(
+            Modifier.matchParentSize().drawPlainBackdrop(
+                backdrop = optics,
+                shape = { RectangleShape },
+                samplingScale = ProgressiveBlurSamplingScale,
+                effects = { progressiveBackdropBlurInternal(maxRadius.toPx(), fadeLowRadius = true) },
+            ),
+        )
+        Box(
+            Modifier.matchParentSize()
+                .graphicsLayer {
+                    clip = true
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    blendMode = BlendMode.DstIn
+                }
+                .drawPlainBackdrop(
+                    backdrop = page,
+                    shape = { RectangleShape },
+                    samplingScale = ProgressiveBlurSamplingScale,
+                    effects = { progressiveBackdropBlurInternal(maxRadius.toPx(), fadeLowRadius = false) },
+                ),
+        )
+    }
+}
+
+/**
  * Apply to foreground content before recording the blur source, leaving its background separate.
  * At full reveal alpha rises linearly from 25% at [headerTop] to 100% at [headerHeight].
  * The end stays aligned with the solid header's bottom; the Gaussian blur remains independent.
@@ -335,22 +399,37 @@ fun Modifier.scrollEdgeContentFade(
     headerHeight: Dp,
     headerTop: Dp = 0.dp,
     solidBackgroundColor: Color = Color.Unspecified,
-): Modifier = this then ScrollEdgeContentFadeElement(progress, headerHeight, headerTop, solidBackgroundColor)
+): Modifier = this then ScrollEdgeContentFadeElement(progress, headerHeight, headerTop, solidBackgroundColor, false)
+
+/**
+ * Explicit page-owner opt-in. Outside the fade band, the foreground must be equivalent to
+ * source-over compositing its transparent group: other blends and filters are isolated in
+ * their own child layers, and nothing reads the parent destination or a clip-dependent size.
+ */
+val LocalGlasmioSrcOverPageForeground = staticCompositionLocalOf { false }
+
+fun Modifier.srcOverForegroundScrollEdgeContentFade(
+    progress: () -> Float,
+    headerHeight: Dp,
+    headerTop: Dp,
+): Modifier = this then ScrollEdgeContentFadeElement(progress, headerHeight, headerTop, Color.Unspecified, true)
 
 private class ScrollEdgeContentFadeElement(
     val progress: () -> Float,
     val headerHeight: Dp,
     val headerTop: Dp,
     val solidBackgroundColor: Color,
+    val boundedForeground: Boolean,
 ) : ModifierNodeElement<ScrollEdgeContentFadeNode>() {
     override fun create(): ScrollEdgeContentFadeNode =
-        ScrollEdgeContentFadeNode(progress, headerHeight, headerTop, solidBackgroundColor)
+        ScrollEdgeContentFadeNode(progress, headerHeight, headerTop, solidBackgroundColor, boundedForeground)
 
     override fun update(node: ScrollEdgeContentFadeNode) {
         node.progress = progress
         node.headerHeight = headerHeight
         node.headerTop = headerTop
         node.solidBackgroundColor = solidBackgroundColor
+        node.updateBoundedForeground(boundedForeground)
         node.invalidateDraw()
     }
 
@@ -366,7 +445,8 @@ private class ScrollEdgeContentFadeElement(
             progress == other.progress &&
             headerHeight == other.headerHeight &&
             headerTop == other.headerTop &&
-            solidBackgroundColor == other.solidBackgroundColor
+            solidBackgroundColor == other.solidBackgroundColor &&
+            boundedForeground == other.boundedForeground
         )
 
     override fun hashCode(): Int {
@@ -374,7 +454,7 @@ private class ScrollEdgeContentFadeElement(
         result = 31 * result + headerHeight.hashCode()
         result = 31 * result + headerTop.hashCode()
         result = 31 * result + solidBackgroundColor.hashCode()
-        return result
+        return 31 * result + boundedForeground.hashCode()
     }
 }
 
@@ -383,12 +463,27 @@ private class ScrollEdgeContentFadeNode(
     var headerHeight: Dp,
     var headerTop: Dp,
     var solidBackgroundColor: Color,
+    private var boundedForeground: Boolean,
 ) : DrawModifierNode, Modifier.Node() {
+    private var foregroundRecording: GraphicsLayer? = null
     private var cachedReveal = Float.NaN
     private var cachedTop = Float.NaN
     private var cachedHeader = Float.NaN
     private var cachedSolidColor = Color.Unspecified
     private var cachedMask: Brush? = null
+
+    fun updateBoundedForeground(value: Boolean) {
+        if (boundedForeground == value) return
+        boundedForeground = value
+        if (!value && isAttached) releaseForegroundRecording()
+    }
+
+    private fun releaseForegroundRecording() {
+        foregroundRecording?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
+        foregroundRecording = null
+    }
+
+    override fun onDetach() = releaseForegroundRecording()
 
     private fun maskBrush(reveal: Float, top: Float, header: Float, solidColor: Color): Brush {
         val existing = cachedMask
@@ -439,6 +534,9 @@ private class ScrollEdgeContentFadeNode(
             }
             return
         }
+        if (boundedForeground && isRenderEffectSupported() && maskHeight > 0f && maskHeight < size.height &&
+            drawBoundedForegroundFade(reveal, top, header, maskHeight)
+        ) return
         // Non-solid/wallpaper/glass background: single content pass inside offscreen saveLayer + DstIn mask.
         val nativeCanvas = drawContext.canvas.nativeCanvas
         val save = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
@@ -449,5 +547,45 @@ private class ScrollEdgeContentFadeNode(
         } finally {
             nativeCanvas.restoreToCount(save)
         }
+    }
+
+    private fun ContentDrawScope.drawBoundedForegroundFade(
+        reveal: Float,
+        top: Float,
+        header: Float,
+        bandBottom: Float,
+    ): Boolean {
+        val width = size.width
+        val height = size.height
+        if (width <= 0f || width != floor(width) || height != floor(height)) return false
+        val native = drawContext.canvas.nativeCanvas
+        // Disjoint device-pixel clips. During a rotated, scaled or sub-pixel transition,
+        // keep the original isolation rather than rounding one side and creating a seam.
+        val transform = native.localToDeviceAsMatrix33.mat
+        if (transform[0] != 1f || transform[1] != 0f || transform[3] != 0f ||
+            transform[4] != 1f || transform[6] != 0f || transform[7] != 0f ||
+            transform[8] != 1f || !transform[2].isFinite() || !transform[5].isFinite() ||
+            transform[2] != floor(transform[2]) || transform[5] != floor(transform[5])
+        ) return false
+
+        // A plain retained display list, not another full-size offscreen framebuffer.
+        // Record the entire child once without a vertical clip so nested filtered children
+        // keep their own complete inputs where their output crosses the split.
+        val recorded = foregroundRecording ?: requireGraphicsContext().createGraphicsLayer().also {
+            foregroundRecording = it
+        }
+        recordLayer(this@ScrollEdgeContentFadeNode, recorded) { this@drawBoundedForegroundFade.drawContent() }
+        clipRect(0f, bandBottom, width, height) { drawLayer(recorded) }
+        clipRect(0f, 0f, width, bandBottom) {
+            val save = native.saveLayer(0f, 0f, width, bandBottom, null)
+            try {
+                drawLayer(recorded)
+                drawRect(maskBrush(reveal, top, header, Color.Unspecified),
+                    size = Size(width, bandBottom), blendMode = BlendMode.DstIn)
+            } finally {
+                native.restoreToCount(save)
+            }
+        }
+        return true
     }
 }

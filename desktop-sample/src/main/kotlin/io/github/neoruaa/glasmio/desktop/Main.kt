@@ -41,7 +41,11 @@ import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import kotlin.math.roundToInt
 
-fun main() = application {
+fun main(args: Array<String>) = application {
+    if ("--window-composition" in args) {
+        WindowCompositionDemo()
+        return@application
+    }
     Window(
         onCloseRequest = ::exitApplication,
         title = "Glasmio",

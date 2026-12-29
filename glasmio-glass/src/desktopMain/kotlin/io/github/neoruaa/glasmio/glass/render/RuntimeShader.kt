@@ -37,11 +37,11 @@ fun RuntimeShader.asComposeShader(): Shader = asSkiaProgram().snapshot().wrapSha
 
 internal fun RuntimeShader.asSkiaProgram(): SkiaProgram = this as SkiaProgram
 
+private val shaderPrograms = SkiaShaderPrograms()
+
 /** Each filter gets a snapshot; mutating a builder does not change an earlier recorded layer. */
 class SkiaProgram(source: String) : RuntimeShader {
-    internal val builder = org.jetbrains.skia.RuntimeEffect.makeForShader(source).use {
-        org.jetbrains.skia.RuntimeShaderBuilder(it)
-    }
+    internal val builder = shaderPrograms.newBuilder(source)
 
     fun snapshot(): org.jetbrains.skia.Shader = builder.makeShader()
     fun setInputBuffer(name: String, shader: org.jetbrains.skia.Shader) = builder.child(name, shader)

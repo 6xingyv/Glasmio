@@ -10,6 +10,7 @@
 package io.github.neoruaa.glasmio.glass.render
 
 import androidx.compose.ui.unit.IntRect
+import io.github.neoruaa.glasmio.glass.drawScopedSharedGlassSource
 import io.github.neoruaa.glasmio.glass.boundedSampleRegion
 import io.github.neoruaa.glasmio.glass.NativeGlassAtlasBackingCopy
 import io.github.neoruaa.glasmio.glass.NativeGlassAtlasPasses
@@ -526,7 +527,7 @@ private class DrawBackdropNode(
     private var recordedSourceSignature: Any? = null
     private var recordedStaticSourceRevision: Long? = null
 
-    private fun keepsStaticSourceRecording(): Boolean {
+    private fun keepsStaticSourceRecording(checkedSignature: Any? = null): Boolean {
         val source = backdrop as? LayerBackdrop ?: return false
         val signature = recordedSourceSignature ?: return false
         if (!source.staticContent || recordedStaticSourceRevision != source.recordingRevision ||
@@ -537,7 +538,8 @@ private class DrawBackdropNode(
         // source and their exact relative transform still describe the same pixels.
         return androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
             val coordinates = source.layerCoordinates?.takeIf { it.isAttached } ?: return@withoutReadObservation false
-            coordinates.size == source.graphicsLayer.size && sourceSignature(layoutCoordinates) == signature
+            coordinates.size == source.graphicsLayer.size &&
+                (checkedSignature ?: sourceSignature(layoutCoordinates)) == signature
         }
     }
 
@@ -555,6 +557,13 @@ private class DrawBackdropNode(
         // Only filtered layers and completed native materials bound their source recording.
         // Unfiltered layers can overflow the recorded size and cannot use this cache safely.
         if (graphicsLayer?.renderEffect == null && !effectScope.nativeMaterialCompleted) return null
+        val region = paddedSourceWindow() ?: return null
+        val primary = backdrop.recordingSignature(consumer, region) ?: return null
+        val auxiliary = effectScope.auxiliaryBackdrop?.let { it.recordingSignature(consumer, region) ?: return null }
+        return listOf(primary, auxiliary, region)
+    }
+
+    private fun paddedSourceWindow(): Rect? {
         val scale = effectScope.samplingScale
         val size = effectScope.size
         if (!size.width.isFinite() || !size.height.isFinite() || scale <= 0f) return null
@@ -565,11 +574,8 @@ private class DrawBackdropNode(
         val output = if (effectScope.effectTextureSize == null) effectScope.materialOutputSize else null
         val width = maxOf(size.width + texturePadding * 2f, (output?.width ?: 0).toFloat())
         val height = maxOf(size.height + texturePadding * 2f, (output?.height ?: 0).toFloat())
-        val region = Rect(-texturePadding / scale - 1f, -texturePadding / scale - 1f,
+        return Rect(-texturePadding / scale - 1f, -texturePadding / scale - 1f,
             (ceil(width) - texturePadding) / scale + 1f, (ceil(height) - texturePadding) / scale + 1f)
-        val primary = backdrop.recordingSignature(consumer, region) ?: return null
-        val auxiliary = effectScope.auxiliaryBackdrop?.let { it.recordingSignature(consumer, region) ?: return null }
-        return listOf(primary, auxiliary, region)
     }
 
     private fun DrawScope.recordSource(applyDrawCallback: Boolean, source: GraphicsLayer? = null) {
@@ -640,6 +646,17 @@ private class DrawBackdropNode(
 
     private fun DrawScope.drawSource(source: GraphicsLayer?) {
         if (source == null) {
+            if (onDrawBackdrop === DefaultOnDrawBackdrop && layerBlock == null &&
+                luminanceState == null && !luminanceOnly && sampleBounds == null &&
+                effectScope.auxiliaryBackdrop == null &&
+                (effectScope.effectTextureSize != null || graphicsLayer?.renderEffect != null)
+            ) {
+                val consumer = layoutCoordinates?.takeIf { it.isAttached }
+                val region = paddedSourceWindow()
+                if (consumer != null && region != null &&
+                    drawScopedSharedGlassSource(backdrop, effectScope.sourceDensity, consumer, region)
+                ) return
+            }
             with(backdrop) {
                 drawBackdrop(density = effectScope.sourceDensity, coordinates = coordinatesForSource(backdrop), layerBlock = layerBlock)
             }
@@ -715,9 +732,10 @@ private class DrawBackdropNode(
     private val drawBackdropLayer: DrawScope.() -> Unit = drawBackdropLayer@{
         val layer = graphicsLayer
         if (layer != null) {
-            val currentSignature = sourceSignature(layoutCoordinates)
+            // A dirty layer must record. Sample its signature only after that recording.
+            val currentSignature = if (backdropLayerDirty) null else sourceSignature(layoutCoordinates)
             if (!backdropLayerDirty && currentSignature != null && currentSignature == recordedSourceSignature &&
-                (recordedStaticSourceRevision == null || keepsStaticSourceRecording())
+                (recordedStaticSourceRevision == null || keepsStaticSourceRecording(currentSignature))
             ) {
                 // Reuse the retained filtered layer for unrelated redraws and moves that
                 // leave the actual sampled source region unchanged.

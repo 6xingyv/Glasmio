@@ -3,6 +3,8 @@ package io.github.neoruaa.glasmio.icons
 
 import androidx.annotation.RestrictTo
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -201,6 +203,7 @@ private fun SfIconContent(
     inkHeight: Dp?,
     alignInkToStart: Boolean = false,
 ) {
+    val opticalFeatures = sfComposeOpticalFeatures(features)
     val toolbar = LocalSfToolbarSymbols.current
     val mirrorInLayout = mirrored && LocalLayoutDirection.current == LayoutDirection.Rtl
     val variableWeight = if (weight == null) LocalSfIconVariableWeight.current else null
@@ -211,7 +214,8 @@ private fun SfIconContent(
     val slotSize = with(density) { size.toPx() }
     val requestedInkHeight = with(density) { inkHeight?.toPx() }
     val fitToSlot = fitGlyphToBounds && !toolbar
-    val packed = rememberPackedSfComposeGlyph(systemName, iconWeight, features)
+    val resolved = rememberPackedSfComposeGlyph(systemName, iconWeight, opticalFeatures)
+    val packed = (resolved as? PackedGlyphResolution.Ready)?.glyph
     if (packed != null) {
         val bounds = packed.bounds
         val emSize = requestedInkHeight?.takeIf { it.isFinite() && it > 0f }
@@ -243,22 +247,35 @@ private fun SfIconContent(
         }
         return
     }
-    // A private request must not render a different, public icon while loading.
-    if (systemName.startsWith("private:")) {
+    // Keep the slot stable without showing a different glyph during an IO cache
+    // miss. In particular the Material resolver's default Widgets is not a pin,
+    // repeat control or lyrics icon. Missing private symbols never fall back.
+    if (resolved === PackedGlyphResolution.Loading || systemName.startsWith("private:")) {
         Box(modifier.size(size).clearAndSetSemantics {
             if (contentDescription != null) this.contentDescription = contentDescription
         })
         return
     }
     val baseTypeface = LocalGlasmioSymbolTypeface.current
-    val outline = remember(baseTypeface, codePoint, iconWeight, requestedSize, features) {
+    val outline = remember(baseTypeface, codePoint, iconWeight, requestedSize, opticalFeatures) {
         if (baseTypeface == null || codePoint == null) null
-        else symbolOutline(baseTypeface, codePoint, iconWeight.weight, requestedSize, features)
+        else symbolOutline(baseTypeface, codePoint, iconWeight.weight, requestedSize, opticalFeatures)
     }
     if (outline == null) {
-        val vector = LocalGlasmioIconResolver.current.resolve(systemName)
-            ?: MaterialGlasmioIconResolver.resolve(systemName)
-        GlasmioResolvedIcon(vector, contentDescription, modifier, tint, size, mirrorInLayout, alignInkToStart)
+        val resolver = LocalGlasmioIconResolver.current
+        val candidate = resolver.resolve(systemName)
+        val vector = candidate ?: MaterialGlasmioIconResolver.resolve(systemName)
+        // A host may explicitly choose Widgets, but the generic library
+        // placeholder is not a semantic substitute for an unknown icon.
+        if (vector === Icons.Default.Widgets &&
+            (resolver === MaterialGlasmioIconResolver || candidate == null)
+        ) {
+            Box(modifier.size(size).clearAndSetSemantics {
+                if (contentDescription != null) this.contentDescription = contentDescription
+            })
+        } else {
+            GlasmioResolvedIcon(vector, contentDescription, modifier, tint, size, mirrorInLayout, alignInkToStart)
+        }
         return
     }
     val bounds = outline.getBounds()

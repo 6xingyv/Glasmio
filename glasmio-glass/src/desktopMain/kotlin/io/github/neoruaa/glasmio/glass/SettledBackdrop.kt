@@ -72,6 +72,12 @@ class SettledBackdrop internal constructor(
     internal val canRefresh: Boolean get() = allowRefresh() && (refreshWhileMoving || isSettled)
     val revision: Int get() = version.intValue
     override val isCoordinatesDependent: Boolean get() = source.isCoordinatesDependent
+    internal fun morphEndpointSignature(root: LayoutCoordinates, density: Density, viewport: Rect): Any? {
+        // Preserve the original draw/refresh side effects for freezing or externally gated captures.
+        if (!refreshWhileMoving || !canRefresh) return null
+        return source.morphEndpointSignature(root, density, viewport)?.let { revision to it }
+    }
+
     internal fun hasLayerBlockIndependentSource(): Boolean = source.hasBuiltInLayerBlockIndependentSource()
 
     override fun observeSourceChanges(observer: () -> Unit): () -> Unit {

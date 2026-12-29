@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.kyant.shapes.RoundedRectangle
 import io.github.neoruaa.glasmio.glass.createAnimatedBlurComposeRenderEffect
+import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.ui.GlasmioTabBarPresentation
 import io.github.neoruaa.glasmio.core.GlassColors
 import io.github.neoruaa.glasmio.core.GlassAppearance
@@ -35,6 +36,7 @@ internal class AdaptiveSidebarCoordinator(initialExpanded: Boolean) {
     var measuredTabsBounds by mutableStateOf<Rect?>(null)
     var tabsLayer by mutableStateOf<GraphicsLayer?>(null)
     var tabsLayerSize by mutableStateOf(IntSize.Zero)
+    var tabsBackdrop by mutableStateOf<Backdrop?>(null)
     var tabsColors by mutableStateOf<GlassColors?>(null)
     var tabsAppearance by mutableStateOf<GlassAppearance?>(null)
     val tabPresentation = object : GlasmioTabBarPresentation {
@@ -49,6 +51,9 @@ internal class AdaptiveSidebarCoordinator(initialExpanded: Boolean) {
         override fun onPreviewLayer(layer: GraphicsLayer, size: IntSize) {
             tabsLayer = layer
             tabsLayerSize = size
+        }
+        override fun onMaterialBackdrop(backdrop: Backdrop) {
+            tabsBackdrop = backdrop
         }
         override fun onMaterialEndpoint(colors: GlassColors, appearance: GlassAppearance) {
             tabsColors = colors

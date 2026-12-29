@@ -83,6 +83,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -111,7 +113,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import io.github.neoruaa.glasmio.glass.render.Backdrop
@@ -354,6 +355,22 @@ internal class IosPopupPositionProvider(
         windowSize: IntSize,
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
+    ): IntOffset = resolve(anchorBounds, windowSize, layoutDirection, publish = true)
+
+    // Placement is deterministic from the existing declared menu and measured parent,
+    // not from a second child measure or a second draw of the backing.
+    fun previewMenuBounds(anchorBounds: IntRect, windowSize: IntSize, direction: LayoutDirection): IntRect {
+        var result = IntRect(0, 0, 0, 0)
+        resolve(anchorBounds, windowSize, direction, publish = false) { result = it }
+        return result
+    }
+
+    private fun resolve(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        publish: Boolean,
+        restingBounds: ((IntRect) -> Unit)? = null,
     ): IntOffset {
         val resolvedDirection = if (forceBelowAnchor) {
             false
@@ -362,8 +379,10 @@ internal class IosPopupPositionProvider(
                 val roomBelow = viewport.bottom - anchorBounds.bottom
                 val roomAbove = anchorBounds.top - viewport.top
                 (roomBelow < targetMenuHeightPx && roomAbove > roomBelow).also {
-                    opensAbove = it
-                    onDirectionResolved(it)
+                    if (publish) {
+                        opensAbove = it
+                        onDirectionResolved(it)
+                    }
                 }
             }
         }
@@ -389,7 +408,7 @@ internal class IosPopupPositionProvider(
             (anchoredLeft + inwardOffset).coerceIn(minLeft, maxLeft)
         } else anchoredLeft
         val anchorX = anchorBounds.left + anchorAlignment.align(0, anchorBounds.width, layoutDirection)
-        onAnchorOriginResolved((anchorX - menuLeft).toFloat() / targetMenuWidthPx.coerceAtLeast(1))
+        if (publish) onAnchorOriginResolved((anchorX - menuLeft).toFloat() / targetMenuWidthPx.coerceAtLeast(1))
         val menuLeftInHost = if (layoutDirection == LayoutDirection.Rtl) {
             horizontalOvershootMarginPx
         } else {
@@ -408,6 +427,7 @@ internal class IosPopupPositionProvider(
         }
         val menuTop = requestedTop.coerceIn(viewport.top, (viewport.bottom - targetMenuHeightPx).coerceAtLeast(viewport.top))
         val y = menuTop - menuTopInHost
+        restingBounds?.invoke(IntRect(menuLeft, menuTop, menuLeft + targetMenuWidthPx, menuTop + targetMenuHeightPx))
         return IntOffset(x, y)
     }
 }
@@ -514,6 +534,15 @@ fun GlasmioContextMenu(
     val samplingCoordinatesProvider = remember { { samplingCoordinates } }
     // Sample from the stable host, then compensate the live menu transform explicitly.
     // The animated graphics layer's coordinates can lag behind its current draw transform.
+    // Explicit menu sources can be page-only even though the nearby glass anchor
+    // already samples the private window material. Compose that underlay before
+    // the page at this one boundary, for both the morph and the steady surface.
+    // Never add optical input to an intentionally empty or a separate-window source.
+    val ownerBackdrop = if (appearance.usesBackdrop && backdrop !== emptyBackdrop() &&
+        usesInWindowPopup() && LocalGlasmioPrivateWindowOptics.current != null
+    ) {
+        rememberPrivateWindowOpticsBehind(rememberCrossWindowBackdrop(backdrop))
+    } else backdrop
     val popupBackdrop = if (appearance.usesBackdrop) {
         val host = rememberMenuBackdropHost {
             val motionSettled = if (morphMotion == null) animationProgress == 1f && menuAlpha == 1f
@@ -523,7 +552,7 @@ fun GlasmioContextMenu(
                 panel?.isSettled != false
         }
         rememberSettledBackdrop(
-            backdrop, host.view, host.isSettled, refreshWhileMoving = true, allowRefresh = host.allowRefresh,
+            ownerBackdrop, host.view, host.isSettled, refreshWhileMoving = true, allowRefresh = host.allowRefresh,
         )
     } else backdrop
     val samplingBackdrop = if (appearance.usesBackdrop) {
@@ -627,7 +656,9 @@ fun GlasmioContextMenu(
                         sourceUsesShadowLift = morphSourceUsesShadowLift,
                         sourceUsesInnerShadows = morphSourceUsesInnerShadows,
                         sourceNativeMaterial = morphSourceNativeMaterial,
-                        sourceBackdrop = morphSourceBackdrop?.takeUnless { it === backdrop },
+                        sourceBackdrop = morphSourceBackdrop?.takeUnless {
+                            it === backdrop || it === ownerBackdrop
+                        },
                         materialContext = materialContext,
                         shaderPrograms = morphShaderPrograms,
                         menuScale = menuScale,
@@ -799,6 +830,10 @@ fun GlasmioMenu(
     val density = LocalDensity.current
     val liquidMotion = remember { LiquidMenuMorphMotion() }
     val usesAnchorMorph = morphFromAnchor
+    val inWindow = usesInWindowPopup()
+    val compactOwnedSelector = !inWindow && LocalGlasmioPreferCompactOwnedSelector.current &&
+        System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+    val direction = if (compactOwnedSelector || inWindow) LocalLayoutDirection.current else LayoutDirection.Ltr
     var windowScreenOffset by remember { mutableStateOf(Offset.Zero) }
     DisposableEffect(sourceAnchor) { onDispose { sourceAnchor.release() } }
     val morphSourceBounds = remember { arrayOfNulls<Rect>(1) }
@@ -809,7 +844,9 @@ fun GlasmioMenu(
     var positionAnchorBounds by remember { mutableStateOf<Rect?>(null) }
     var positionTopBarSide by remember { mutableStateOf<Alignment.Horizontal?>(null) }
     val resolvedFullScreen = fullScreen || usesMorph
-    val viewport = if (popupAlive) menuSafeViewport(viewportBounds) else null
+    val ownerWorkArea = rememberOwnedPopupWorkArea(density, enabled = popupAlive && viewportBounds == null)
+    val nativeViewport = ownerWorkArea?.pixels(LocalWindowInfo.current.containerSize)
+    val viewport = if (popupAlive) nativeViewport ?: menuSafeViewport(viewportBounds) else null
 
     fun closingAnchorBounds() = if (sourceAnchor.closesToOriginalCenter) null
     else sourceAnchor.liveBounds?.takeUnless { it.isEmpty } ?: positionAnchorBounds.takeIf { usesLayoutAnchor }
@@ -1132,11 +1169,42 @@ fun GlasmioMenu(
                     clippingEnabled = false,
                 )
             }
+            val screenPeer = !inWindow && nativeViewport != null
+            val preShow = if ((screenPeer || compactOwnedSelector && ownsLocalAnchor) && usesMorph && !surfaceReady) {
+                val source = morphSourceBounds[0]
+                val host = hostCoordinates?.takeIf { it.isAttached }
+                if (source == null || host == null) null else {
+                    val root = host.findRootCoordinates()
+                    val bounds = host.boundsInWindow(clipBounds = false)
+                    val origin = root.localToScreen(Offset.Zero)
+                    if (root.size.width <= 0 || root.size.height <= 0 ||
+                        !origin.x.isFinite() || !origin.y.isFinite() ||
+                        !bounds.left.isFinite() || !bounds.top.isFinite() ||
+                        !bounds.right.isFinite() || !bounds.bottom.isFinite()
+                    ) null else {
+                        val at = positionAnchorBounds ?: bounds
+                        val measuredAnchor = IntRect(at.left.roundToInt(), at.top.roundToInt(),
+                            at.right.roundToInt(), at.bottom.roundToInt())
+                        val predicted = positionProvider.previewMenuBounds(measuredAnchor, root.size, direction)
+                        CompactSelectorPreflight(
+                            root.size, origin, source,
+                            Rect(predicted.left.toFloat(), predicted.top.toFloat(),
+                                predicted.right.toFloat(), predicted.bottom.toFloat()).translate(origin),
+                            with(density) { 160.dp.toPx() },
+                            density.density,
+                            useScreenWorkArea = screenPeer,
+                        )
+                    }
+                }
+            } else null
             StableMenuPopup(
                 popupPositionProvider = popupPositionProvider,
                 onDismissRequest = dismissPopup,
                 properties = popupProperties,
+                preShow = preShow,
+                fitAnchoredWindow = screenPeer && !resolvedFullScreen,
             ) {
+                val acceptSelectorBounds = LocalConfirmCompactSelectorBounds.current
                 DisposableEffect(liquidMotion) {
                     traceMenuPhase("Popup.Attach", liquidMotion)
                     onDispose { traceMenuPhase("Popup.Detach", liquidMotion) }
@@ -1155,17 +1223,20 @@ fun GlasmioMenu(
                     },
                 ) {
                     Box(
-                        (if (resolvedFullScreen) Modifier.fillMaxSize().menuLongPressGestures() else Modifier)
+                        (if (resolvedFullScreen) Modifier.fillMaxSize() else Modifier)
+                            .then(if (resolvedFullScreen && (expanded || !inWindow)) Modifier.menuLongPressGestures() else Modifier)
                             .graphicsLayer { alpha = if (!usesMorph || previewVisible) 1f else 0f },
                         contentAlignment = androidx.compose.ui.AbsoluteAlignment.TopLeft,
                     ) {
                         // The dismiss target is a sibling so it never merges submenu pane semantics.
-                        Box(
-                            Modifier.matchParentSize().clickable(
-                                interactionSource = null,
-                                indication = null,
-                            ) { dismissPopup() },
-                        )
+                        if (expanded || !inWindow) {
+                            Box(
+                                Modifier.matchParentSize().clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                ) { dismissPopup() },
+                            )
+                        }
                         val columns = LocalMenuItemColumns.current
                         CompositionLocalProvider(
                             LocalIosPopupMenuInteractive provides expanded,
@@ -1217,8 +1288,11 @@ fun GlasmioMenu(
                                     morphSourceBackdrop = sourceAnchor.sourceBackdrop,
                                     morphShaderPrograms = sourceAnchor.shaderPrograms,
                                     onMorphReady = { target ->
-                                        if (usesMorph) measuredMorphTarget = target
-                                        surfaceReady = true
+                                        val source = morphSourceBounds[0]
+                                        if (acceptSelectorBounds == null || source == null || acceptSelectorBounds(source, target)) {
+                                            if (usesMorph) measuredMorphTarget = target
+                                            surfaceReady = true
+                                        }
                                     },
                                 ) { childBackdrop ->
                                     content(childBackdrop) { dismissPopup() }
@@ -1242,12 +1316,16 @@ private fun StableMenuPopup(
     popupPositionProvider: PopupPositionProvider,
     onDismissRequest: () -> Unit,
     properties: PopupProperties,
+    preShow: CompactSelectorPreflight?,
+    fitAnchoredWindow: Boolean,
     content: @Composable () -> Unit,
 ) {
-    Popup(
+    GlasmioPlatformPopup(
         popupPositionProvider = popupPositionProvider,
         onDismissRequest = onDismissRequest,
         properties = properties,
+        compactSelectorPreflight = preShow,
+        fitAnchoredWindow = fitAnchoredWindow,
         content = content,
     )
 }

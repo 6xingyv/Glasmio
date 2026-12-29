@@ -11,6 +11,7 @@
 package io.github.neoruaa.glasmio.glass.render
 
 import androidx.compose.ui.unit.IntRect
+import io.github.neoruaa.glasmio.glass.drawScopedSharedGlassSource
 import io.github.neoruaa.glasmio.glass.render.internal.DesktopGlassLayers
 import io.github.neoruaa.glasmio.glass.boundedSampleRegion
 import io.github.neoruaa.glasmio.glass.NativeGlassAtlasBackingCopy
@@ -34,6 +35,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -43,6 +47,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import org.jetbrains.skia.Bitmap as SkBitmap
+import org.jetbrains.skia.Canvas as SkCanvas
+import org.jetbrains.skia.Color as SkColor
+import org.jetbrains.skia.Picture as SkPicture
+import org.jetbrains.skia.PictureRecorder as SkPictureRecorder
+import org.jetbrains.skia.Rect as SkRect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
@@ -94,6 +104,32 @@ private val DefaultShadow = { Shadow.Default }
 private val FullResolutionSampling: (Size, Density) -> Float = { _, _ -> 1f }
 private val DefaultOnDrawBackdrop: DrawScope.(DrawScope.() -> Unit) -> Unit = { it() }
 private val NoBackdropEffects: BackdropEffectScope.() -> Unit = {}
+
+// Serial background worker for desktop 16x16 luminance rasterization so software
+// replay of the backdrop never stalls the AWT Event Dispatch Thread.
+private val DesktopLuminanceWorker = Dispatchers.Default.limitedParallelism(1)
+private const val DesktopLuminanceIntervalNanos = 100_000_000L
+private val desktopLuminanceBitmap by lazy { SkBitmap().apply { allocN32Pixels(16, 16) } }
+private val desktopLuminanceCanvas by lazy { SkCanvas(desktopLuminanceBitmap) }
+private val desktopLuminanceImageBitmap by lazy { desktopLuminanceBitmap.asComposeImageBitmap() }
+private val desktopLuminancePixels = IntArray(16 * 16)
+
+private fun rasterizeLuminancePicture(picture: SkPicture): Float? {
+    desktopLuminanceCanvas.clear(SkColor.TRANSPARENT)
+    desktopLuminanceCanvas.drawPicture(picture)
+    desktopLuminanceImageBitmap.readPixels(desktopLuminancePixels)
+    var weightedLuminance = 0f
+    var totalAlpha = 0f
+    for (pixel in desktopLuminancePixels) {
+        val alpha = ((pixel ushr 24) and 255) / 255f
+        val red = ((pixel ushr 16) and 255) / 255f
+        val green = ((pixel ushr 8) and 255) / 255f
+        val blue = (pixel and 255) / 255f
+        weightedLuminance += alpha * (0.2126f * red + 0.7152f * green + 0.0722f * blue)
+        totalAlpha += alpha
+    }
+    return if (totalAlpha > 0f) weightedLuminance / totalAlpha else null
+}
 
 /** Draws [backdrop] directly into the current draw pass without allocating an offscreen layer or RenderEffect. */
 fun Modifier.drawDirectBackdrop(backdrop: Backdrop): Modifier =
@@ -451,6 +487,7 @@ private class DrawBackdropNode(
     private val consumerBacking = RetainedBackingSize()
     private var luminanceSourceLayer: GraphicsLayer? = null
     private var luminanceProbeLayer: GraphicsLayer? = null
+    private var luminanceDrawScope: CanvasDrawScope? = null
     private var luminancePixels: IntArray? = null
     private var luminanceJob: Job? = null
     private var luminanceCapturing = false
@@ -522,7 +559,7 @@ private class DrawBackdropNode(
     private var recordedSourceSignature: Any? = null
     private var recordedStaticSourceRevision: Long? = null
 
-    private fun keepsStaticSourceRecording(): Boolean {
+    private fun keepsStaticSourceRecording(checkedSignature: Any? = null): Boolean {
         val source = backdrop as? LayerBackdrop ?: return false
         val signature = recordedSourceSignature ?: return false
         if (!source.staticContent || recordedStaticSourceRevision != source.recordingRevision ||
@@ -533,7 +570,8 @@ private class DrawBackdropNode(
         // source and their exact relative transform still describe the same pixels.
         return androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
             val coordinates = source.layerCoordinates?.takeIf { it.isAttached } ?: return@withoutReadObservation false
-            coordinates.size == source.graphicsLayer.size && sourceSignature(layoutCoordinates) == signature
+            coordinates.size == source.graphicsLayer.size &&
+                (checkedSignature ?: sourceSignature(layoutCoordinates)) == signature
         }
     }
 
@@ -551,6 +589,13 @@ private class DrawBackdropNode(
         // Only filtered layers and completed native materials bound their source recording.
         // Unfiltered layers can overflow the recorded size and cannot use this cache safely.
         if (graphicsLayer?.renderEffect == null && !effectScope.nativeMaterialCompleted) return null
+        val region = paddedSourceWindow() ?: return null
+        val primary = backdrop.recordingSignature(consumer, region) ?: return null
+        val auxiliary = effectScope.auxiliaryBackdrop?.let { it.recordingSignature(consumer, region) ?: return null }
+        return listOf(primary, auxiliary, region)
+    }
+
+    private fun paddedSourceWindow(): Rect? {
         val scale = effectScope.samplingScale
         val size = effectScope.size
         if (!size.width.isFinite() || !size.height.isFinite() || scale <= 0f) return null
@@ -561,11 +606,8 @@ private class DrawBackdropNode(
         val output = if (effectScope.effectTextureSize == null) effectScope.materialOutputSize else null
         val width = maxOf(size.width + texturePadding * 2f, (output?.width ?: 0).toFloat())
         val height = maxOf(size.height + texturePadding * 2f, (output?.height ?: 0).toFloat())
-        val region = Rect(-texturePadding / scale - 1f, -texturePadding / scale - 1f,
+        return Rect(-texturePadding / scale - 1f, -texturePadding / scale - 1f,
             (ceil(width) - texturePadding) / scale + 1f, (ceil(height) - texturePadding) / scale + 1f)
-        val primary = backdrop.recordingSignature(consumer, region) ?: return null
-        val auxiliary = effectScope.auxiliaryBackdrop?.let { it.recordingSignature(consumer, region) ?: return null }
-        return listOf(primary, auxiliary, region)
     }
 
     private fun DrawScope.recordSource(applyDrawCallback: Boolean, source: GraphicsLayer? = null) {
@@ -636,6 +678,17 @@ private class DrawBackdropNode(
 
     private fun DrawScope.drawSource(source: GraphicsLayer?) {
         if (source == null) {
+            if (onDrawBackdrop === DefaultOnDrawBackdrop && layerBlock == null &&
+                luminanceState == null && !luminanceOnly && sampleBounds == null &&
+                effectScope.auxiliaryBackdrop == null &&
+                (effectScope.effectTextureSize != null || graphicsLayer?.renderEffect != null)
+            ) {
+                val consumer = layoutCoordinates?.takeIf { it.isAttached }
+                val region = paddedSourceWindow()
+                if (consumer != null && region != null &&
+                    drawScopedSharedGlassSource(backdrop, effectScope.sourceDensity, consumer, region)
+                ) return
+            }
             with(backdrop) {
                 drawBackdrop(density = effectScope.sourceDensity, coordinates = coordinatesForSource(backdrop), layerBlock = layerBlock)
             }
@@ -718,9 +771,10 @@ private class DrawBackdropNode(
     private val drawBackdropLayer: DrawScope.() -> Unit = drawBackdropLayer@{
         val layer = graphicsLayer
         if (layer != null) {
-            val currentSignature = sourceSignature(layoutCoordinates)
+            // A dirty layer must record. Sample its signature only after that recording.
+            val currentSignature = if (backdropLayerDirty) null else sourceSignature(layoutCoordinates)
             if (!backdropLayerDirty && currentSignature != null && currentSignature == recordedSourceSignature &&
-                (recordedStaticSourceRevision == null || keepsStaticSourceRecording())
+                (recordedStaticSourceRevision == null || keepsStaticSourceRecording(currentSignature))
             ) {
                 // Reuse the retained filtered layer for unrelated redraws and moves that
                 // leave the actual sampled source region unchanged.
@@ -1239,8 +1293,8 @@ private class DrawBackdropNode(
             var capturedRevision = luminanceProbeRevision
             try {
                 val elapsed = System.nanoTime() - lastLuminanceStartNanos
-                // Bound readback to 30 Hz, with at most one snapshot in flight.
-                val waitNanos = 33_333_333L - elapsed
+                // Bound desktop readback to 10 Hz, with at most one snapshot in flight.
+                val waitNanos = DesktopLuminanceIntervalNanos - elapsed
                 if (waitNanos > 0L) delay((waitNanos + 999_999L) / 1_000_000L)
                 if (!isAttached || generation != luminanceGeneration || luminanceState !== state) return@launch
                 if (luminanceSourceDirty) {
@@ -1250,28 +1304,34 @@ private class DrawBackdropNode(
                 luminanceCapturing = true
                 capturedRevision = luminanceProbeRevision
                 lastLuminanceStartNanos = System.nanoTime()
-                val image = probe.toImageBitmap()
-                if (!isAttached || generation != luminanceGeneration || luminanceState !== state) return@launch
-                val pixels = luminancePixels ?: IntArray(16 * 16).also { luminancePixels = it }
-                // A hardware bitmap read waits for RenderThread/GPU completion. Keep that
-                // wait off the UI dispatcher; recording the GraphicsLayer stays on UI.
-                withContext(Dispatchers.Default) { image.readPixels(pixels) }
-                if (!isAttached || generation != luminanceGeneration || luminanceState !== state) return@launch
-                var weightedLuminance = 0f
-                var totalAlpha = 0f
-                for (pixel in pixels) {
-                    val alpha = ((pixel ushr 24) and 255) / 255f
-                    val red = ((pixel ushr 16) and 255) / 255f
-                    val green = ((pixel ushr 8) and 255) / 255f
-                    val blue = (pixel and 255) / 255f
-                    weightedLuminance += alpha * (0.2126f * red + 0.7152f * green + 0.0722f * blue)
-                    totalAlpha += alpha
+                // Freeze the 16x16 probe into an immutable SkPicture on the UI thread (command
+                // recording only), then software-rasterize it off the EDT on the serial worker.
+                val picture = SkPictureRecorder().use { recorder ->
+                    val skCanvas = recorder.beginRecording(SkRect.makeWH(16f, 16f))
+                    val drawScope = luminanceDrawScope ?: CanvasDrawScope().also { luminanceDrawScope = it }
+                    drawScope.draw(
+                        density = luminanceLogicalDensity,
+                        layoutDirection = luminanceLayoutDirection,
+                        canvas = skCanvas.asComposeCanvas(),
+                        size = Size(16f, 16f),
+                    ) {
+                        drawLayer(probe)
+                    }
+                    recorder.finishRecordingAsPicture()
                 }
-                if (totalAlpha > 0f) state.publish(weightedLuminance / totalAlpha)
+                val sample = try {
+                    withContext(DesktopLuminanceWorker) {
+                        rasterizeLuminancePicture(picture)
+                    }
+                } finally {
+                    picture.close()
+                }
+                if (!isAttached || generation != luminanceGeneration || luminanceState !== state) return@launch
+                if (sample != null) state.publish(sample)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // A missing GPU snapshot retains the last completed region sample.
+                // A missing snapshot retains the last completed region sample.
             } finally {
                 if (generation == luminanceGeneration) {
                     luminanceCapturing = false

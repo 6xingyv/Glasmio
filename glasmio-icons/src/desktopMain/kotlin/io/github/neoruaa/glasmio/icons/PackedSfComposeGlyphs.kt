@@ -4,7 +4,9 @@ package io.github.neoruaa.glasmio.icons
 import androidx.collection.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
@@ -19,26 +21,52 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Static monochrome outlines from the same packed SFCompose assets used by Android. */
-internal data class PackedGlyph(val layers: List<GlyphLayer>, val bounds: Rect, val upm: Float, val outline: Path)
+internal data class PackedGlyph(
+    val layers: List<GlyphLayer>,
+    val bounds: Rect,
+    val metrics: SfComposeOutlineMetrics,
+) {
+    val upm: Float get() = metrics.unitsPerEm
+    val outline: Path get() = metrics.outline
+}
 internal data class GlyphLayer(val path: Path, val opacity: Float, val clears: Boolean)
 
+internal sealed interface PackedGlyphResolution {
+    data object Loading : PackedGlyphResolution
+    data object Missing : PackedGlyphResolution
+    data class Ready(val glyph: PackedGlyph) : PackedGlyphResolution
+}
+
 @Composable
-internal fun rememberPackedSfComposeGlyph(name: String, weight: FontWeight, features: String): PackedGlyph? {
+internal fun rememberPackedSfComposeGlyph(
+    name: String,
+    weight: FontWeight,
+    features: String,
+): PackedGlyphResolution {
     val scale = when (features) {
         "'ss16' 1" -> "large"
         "'ss15' 1" -> "small"
         "" -> "medium"
-        else -> return null // Other OpenType features belong to an explicitly supplied host font.
+        else -> return PackedGlyphResolution.Missing
     }
     val language = Locale.getDefault()
     val dark = androidx.compose.material3.MaterialTheme.colorScheme.background.let {
         .2126f * it.red + .7152f * it.green + .0722f * it.blue < .5f
     }
     val request = GlyphKey(name, weight.weight, scale, language, dark)
-    val value by produceState<PackedGlyph?>(packedGlyphs[request], request) {
-        value = withContext(Dispatchers.IO) { loadPackedSfComposeGlyph(request) }
+    // A changed name/variant must get a new state slot; produceState otherwise
+    // exposes its previous glyph until the replacement finishes loading.
+    return key(request) {
+        val cached = packedGlyphs[request]
+        val initial = cached?.let { PackedGlyphResolution.Ready(it) } ?: PackedGlyphResolution.Loading
+        val value by produceState<PackedGlyphResolution>(initial) {
+            if (cached == null) value = withContext(Dispatchers.IO) {
+                loadPackedSfComposeGlyph(request)?.let { PackedGlyphResolution.Ready(it) }
+                    ?: PackedGlyphResolution.Missing
+            }
+        }
+        value
     }
-    return value
 }
 
 internal data class GlyphKey(val name: String, val weight: Int, val scale: String, val locale: Locale, val dark: Boolean)
@@ -123,8 +151,28 @@ internal fun loadPackedSfComposeGlyph(key: GlyphKey): PackedGlyph? {
     }
     val bounds = ink.getBounds()
     val upm = data.getDouble("upm").toFloat()
-    if (bounds.isEmpty || upm <= 0f) return null
-    return PackedGlyph(layers, bounds, upm, ink).also { packedGlyphs.put(key, it) }
+    if (bounds.isEmpty || !upm.isFinite() || upm <= 0f) return null
+    // Same master metrics and fallbacks as SFCompose 0.1.2's SymbolAssetStore.
+    fun interpolate(left: Double, right: Double): Float =
+        (left + (right - left) * mix).toFloat()
+    val leftAdvance = a.getDouble("advance")
+    val rightAdvance = b.getDouble("advance")
+    val capCenter = data.getDouble("capHeight") * 0.5
+    val centerX = interpolate(
+        a.optDouble("metricCenterX", leftAdvance * 0.5),
+        b.optDouble("metricCenterX", rightAdvance * 0.5),
+    )
+    val centerY = interpolate(
+        a.optDouble("metricCenterY", capCenter),
+        b.optDouble("metricCenterY", capCenter),
+    )
+    val metrics = SfComposeOutlineMetrics(
+        ink,
+        upm,
+        interpolate(leftAdvance, rightAdvance),
+        Offset(centerX, -centerY),
+    )
+    return PackedGlyph(layers, bounds, metrics).also { packedGlyphs.put(key, it) }
 }
 
 private fun JSONArray.objects() = List(length(), ::getJSONObject)
@@ -223,5 +271,18 @@ private class Shards(private val prefix: String) {
 
 /** Requests the same packed static SFCompose asset rendered by [SfIcon]. */
 @Composable
-fun rememberSfComposeOutline(name: String): Path? =
-    rememberPackedSfComposeGlyph(name, FontWeight.Normal, "'ss16' 1")?.outline
+fun rememberSfComposeOutline(name: String): Path? = rememberSfComposeOutlineMetrics(name, features = "'ss16' 1")?.outline
+
+/** Static Regular weight with the caller-selected SFCompose optical variant. */
+@Composable
+fun rememberSfComposeOutlineMetrics(name: String, features: String): SfComposeOutlineMetrics? =
+    (rememberPackedSfComposeGlyph(name, FontWeight.Normal, features)
+        as? PackedGlyphResolution.Ready)?.glyph?.metrics
+
+/** Stable public-catalog ink, without composition, suitable for a local static monochrome export. */
+suspend fun loadSfComposePublicOutline(name: String): Path? {
+    if (name.startsWith("private:")) return null
+    return withContext(Dispatchers.IO) {
+        loadPackedSfComposeGlyph(GlyphKey(name, FontWeight.Normal.weight, "medium", Locale.ROOT, false))?.outline
+    }
+}

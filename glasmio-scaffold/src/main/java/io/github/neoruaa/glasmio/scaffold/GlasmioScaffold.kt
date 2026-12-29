@@ -96,6 +96,7 @@ fun GlasmioScaffold(
     contentWindowInsets: WindowInsets = WindowInsets.glasmioPageSafeDrawing,
     containerColor: Color = LocalGlassColors.current.groupedBackground,
     edgeBlur: Boolean,
+    edgeBlurForegroundOnly: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     CompositionLocalProvider(
@@ -103,7 +104,7 @@ fun GlasmioScaffold(
         LocalBlurBackdrop providesDefault emptyBackdrop(),
     ) {
         val parent = LocalGlassBackdrop.current
-        val canSampleBackground = containerColor.alpha == 1f || parent !== emptyBackdrop()
+        val canSampleBackground = edgeBlurForegroundOnly || containerColor.alpha == 1f || parent !== emptyBackdrop()
         val body = if (edgeBlur && LocalGlassAppearance.current.usesBackdrop && canSampleBackground) {
             rememberLayerBackdrop()
         } else null
@@ -113,10 +114,13 @@ fun GlasmioScaffold(
             containerColor.alpha == 0f -> rememberCombinedBackdrop(parent, body)
             else -> rememberCombinedBackdrop(parent, rememberCanvasBackdrop(containerColor), body)
         }
+        // A continuous translucent strip must blur the foreground and preserve its
+        // coverage, not draw the wallpaper/material it sits over a second time.
+        val edgeSample = if (edgeBlurForegroundOnly) body else backdrop
         GlasmioScaffold(
             modifier = modifier,
-            topBar = { ScaffoldEdgeBar(backdrop, bottomEdge = false, content = topBar) },
-            bottomBar = { ScaffoldEdgeBar(backdrop, bottomEdge = true, content = bottomBar) },
+            topBar = { ScaffoldEdgeBar(edgeSample, backdrop, bottomEdge = false, content = topBar) },
+            bottomBar = { ScaffoldEdgeBar(edgeSample, backdrop, bottomEdge = true, content = bottomBar) },
             contentWindowInsets = contentWindowInsets,
             containerColor = containerColor,
         ) { padding ->
@@ -129,20 +133,21 @@ fun GlasmioScaffold(
 
 @Composable
 private fun ScaffoldEdgeBar(
-    backdrop: Backdrop?,
+    blurInput: Backdrop?,
+    controlsBackdrop: Backdrop?,
     bottomEdge: Boolean,
     content: @Composable () -> Unit,
 ) {
     Box {
-        if (backdrop != null) {
+        if (blurInput != null) {
             Box(
                 Modifier.matchParentSize()
-                    .progressiveBlurBackdrop(backdrop, active = true, alpha = { 1f }, bottomEdge = bottomEdge),
+                    .progressiveBlurBackdrop(blurInput, active = true, alpha = { 1f }, bottomEdge = bottomEdge),
             )
         }
-        val sources = if (backdrop == null) emptyArray() else arrayOf(
-            LocalGlassBackdrop provides backdrop,
-            LocalBlurBackdrop provides backdrop,
+        val sources = if (controlsBackdrop == null) emptyArray() else arrayOf(
+            LocalGlassBackdrop provides controlsBackdrop,
+            LocalBlurBackdrop provides controlsBackdrop,
         )
         CompositionLocalProvider(*sources, content = content)
     }

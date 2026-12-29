@@ -48,6 +48,7 @@ fun GlasmioSidebarMorphSurface(
     sidebarBackdrop: Backdrop = backdrop,
     tabsColors: GlassColors = LocalGlassColors.current,
     tabsAppearance: GlassAppearance = LocalGlassAppearance.current,
+    sidebarOverNativeWindow: Boolean = false,
 ) {
     val density = LocalDensity.current
     val shadowOutsets = remember { LayerOutsets(64.dp, 64.dp, 64.dp, 64.dp) }
@@ -91,7 +92,7 @@ fun GlasmioSidebarMorphSurface(
             Box(Modifier.matchParentSize().graphicsLayer {
                 alpha = sidebarMaterialProgress().coerceIn(0f, 1f)
                 blendMode = BlendMode.Plus
-            }.sidebarMaterialBackground(sidebarBackdrop, shape))
+            }.sidebarMaterialBackground(sidebarBackdrop, shape, sidebarOverNativeWindow))
             }
         },
     ) { measurables, constraints ->

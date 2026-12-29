@@ -1377,6 +1377,9 @@ fun GlassSurface(
         val anchor = menuAnchor
         Box(
             modifier = surfaceModifier
+                .glassMouseHover(shape, environmentDark, enabled && onClick != null && !cancelPressFeedback) {
+                    interactiveHighlight.isPressed || pressProgressState.value > 0.001f
+                }
                 .then(
                     if (sharesToolbarSurface || sharesContactSurface) Modifier
                     else if (pressHighlight != null) externalHighlightModifier

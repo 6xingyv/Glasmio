@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import io.github.neoruaa.glasmio.glass.navigationGlassDropShadow
 import io.github.neoruaa.glasmio.glass.SkiaConvexShape
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.layout.layout
@@ -56,6 +57,7 @@ import io.github.neoruaa.glasmio.glass.LiquidMenuSpringSpec
 import kotlinx.coroutines.isActive
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -122,6 +124,9 @@ import kotlin.reflect.KClass
 import androidx.navigation3.ui.*
 import io.github.neoruaa.glasmio.scaffold.*
 import kotlin.math.roundToLong
+
+/** Optional host corner for animated page outlines, never a clip of the native window. */
+val LocalGlasmioWindowTransitionCornerRadius = compositionLocalOf { 0.dp }
 
 @Composable
 fun <T : Any> GlasmioNavDisplay(
@@ -365,8 +370,13 @@ fun <T : Any> GlasmioNavDisplay(
     SideEffect { if (systemTracking) swipe.cancel() }
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
-    // Client coordinates are rectangular; platform decorations are outside the Compose scene.
-    val windowShape = RectangleShape
+    // The host window remains rectangular in Compose coordinates. Only the
+    // moving page and its edge shadow use the host's visual corner.
+    val transitionCorner = LocalGlasmioWindowTransitionCornerRadius.current
+    val windowShape = remember(transitionCorner) {
+        if (transitionCorner.value.isFinite() && transitionCorner > 0.dp) RoundedCornerShape(transitionCorner)
+        else RectangleShape
+    }
     val exclusions = remember { GlasmioSwipeBackExclusionRegistry() }
     val displayCoordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val currentOnBack by androidx.compose.runtime.rememberUpdatedState(onBack)

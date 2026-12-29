@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -185,6 +186,7 @@ fun GlasmioEditableText(
 ) {
     require(maxLines > 0) { "maxLines must be positive." }
     val inputModifier = modifier.swipeBackExcluded(enabled)
+        .then(if (enabled) Modifier else Modifier.alpha(0.45f))
     val host = LocalGlasmioTextEditingHost.current
     val view = androidx.compose.ui.platform.LocalWindowInfo.current
     if (host == null || host.windowView !== view) {

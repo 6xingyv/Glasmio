@@ -158,6 +158,8 @@ class GlassMorphRenderer(
     private val materialPreset: NavigationGlassMaterial? = null,
     private val materialDark: Boolean = false,
 ) {
+    internal var backdropRootOverride: (() -> LayoutCoordinates?)? = null
+
     // Hosts remember this renderer while inactive; most never morph. Compile each program on its
     // first use. Shared menu programs already exist and keep their original release binding.
     private val shaderDelegate = lazy(LazyThreadSafetyMode.NONE) {
@@ -209,9 +211,112 @@ class GlassMorphRenderer(
     private var materialWidth = 0
     private var materialHeight = 0
     private var recordedViewport: Rect? = null
+    private var recordedMainBackdrop: Backdrop? = null
     private var recordedAnchorBackdrop: Backdrop? = null
     private var recordedBackdropProgress = 1f
     private val backdropBlendPaint by lazy(LazyThreadSafetyMode.NONE) { ComposePaint() }
+    private var morphEndpointContext: GraphicsContext? = null
+    private val anchorEndpointRecording = MorphEndpointRecording()
+    private val destinationEndpointRecording = MorphEndpointRecording()
+
+    private class MorphEndpointKey(
+        val sample: Backdrop,
+        val root: LayoutCoordinates,
+        val recordingBounds: IntRect,
+        val signature: Any,
+        val density: Float,
+        val fontScale: Float,
+        val direction: LayoutDirection,
+    ) {
+        override fun equals(other: Any?): Boolean =
+            other is MorphEndpointKey && sample === other.sample && root === other.root &&
+                recordingBounds == other.recordingBounds && signature == other.signature &&
+                density == other.density && fontScale == other.fontScale && direction == other.direction
+
+        override fun hashCode(): Int {
+            var hash = System.identityHashCode(sample)
+            hash = 31 * hash + System.identityHashCode(root)
+            hash = 31 * hash + recordingBounds.hashCode()
+            hash = 31 * hash + signature.hashCode()
+            hash = 31 * hash + density.hashCode()
+            hash = 31 * hash + fontScale.hashCode()
+            return 31 * hash + direction.hashCode()
+        }
+    }
+
+    private class MorphEndpointRecording {
+        var layer: GraphicsLayer? = null
+        var key: MorphEndpointKey? = null
+
+        fun release(context: GraphicsContext?) {
+            layer?.let { context?.releaseGraphicsLayer(it) }
+            layer = null
+            key = null
+        }
+    }
+
+    private fun morphEndpointKey(
+        sample: Backdrop, root: LayoutCoordinates, viewport: Rect, direction: LayoutDirection,
+    ): MorphEndpointKey? {
+        if (morphEndpointContext == null || !root.isAttached || root.size.width <= 0 || root.size.height <= 0) return null
+        // Nested Skia Drawables advertise their nominal bounds even with clip=false.
+        // Include the original unscaled optical ROI and its bleed at the window edge.
+        // Keep the old path for extraordinary/custom captures instead of allocating
+        // an unbounded endpoint, and never clip the optical ROI to the viewport.
+        val maxBleed = with(density) { 512.dp.toPx() }
+        if (!viewport.left.isFinite() || !viewport.top.isFinite() || !viewport.right.isFinite() ||
+            !viewport.bottom.isFinite() || viewport.left < -maxBleed || viewport.top < -maxBleed ||
+            viewport.right > root.size.width + maxBleed || viewport.bottom > root.size.height + maxBleed) return null
+        val bounds = IntRect(
+            minOf(0, floor(viewport.left).toInt()),
+            minOf(0, floor(viewport.top).toInt()),
+            maxOf(root.size.width, ceil(viewport.right).toInt()),
+            maxOf(root.size.height, ceil(viewport.bottom).toInt()),
+        )
+        val signature = sample.morphEndpointSignature(root, density, viewport) ?: return null
+        return MorphEndpointKey(sample, root, bounds, signature, density.density, density.fontScale, direction)
+    }
+
+    private fun DrawScope.drawMorphEndpoint(
+        sample: Backdrop, root: LayoutCoordinates, viewport: Rect,
+        recording: MorphEndpointRecording? = null, key: MorphEndpointKey? = null,
+    ) {
+        fun DrawScope.drawRaw() {
+            if (sample is ViewportBackdrop) {
+                with(sample) { drawViewport(this@GlassMorphRenderer.density, root, viewport) }
+            } else {
+                with(sample) { drawBackdrop(this@GlassMorphRenderer.density, root, null) }
+            }
+        }
+
+        val context = morphEndpointContext
+        if (recording == null || key == null || context == null) {
+            recording?.key = null
+            drawRaw()
+            return
+        }
+        val layer = recording.layer ?: context.createGraphicsLayer().also { recording.layer = it }
+        if (recording.key != key) {
+            // No clip, opacity, color filter or offscreen strategy on this wrapper.
+            // The original scaled viewport and saveLayer still own clipping and blend.
+            val bounds = key.recordingBounds
+            val extent = IntSize(bounds.width, bounds.height)
+            traceGlasmioRender({ "Glasmio.Morph.endpoint.record ${extent.width}x${extent.height}" }) {
+                layer.record(this@GlassMorphRenderer.density, key.direction, extent) {
+                    val previousSize = drawContext.size
+                    drawContext.size = Size(root.size.width.toFloat(), root.size.height.toFloat())
+                    try {
+                        translate(-bounds.left.toFloat(), -bounds.top.toFloat()) { drawRaw() }
+                    } finally {
+                        drawContext.size = previousSize
+                    }
+                }
+            }
+            recording.key = key
+        }
+        val bounds = key.recordingBounds
+        translate(bounds.left.toFloat(), bounds.top.toFloat()) { drawLayer(layer) }
+    }
     private var recordedBackdropRevision: Int? = null
     private val sourceColorEffect = if (appearance.usesBackdrop) {
         skiaColor(
@@ -249,6 +354,11 @@ class GlassMorphRenderer(
 
     internal fun configureAtlasLayers(producer: GraphicsLayer, backing: GraphicsLayer, colorManagement: () -> Boolean,
         headroom: () -> Float, graphicsContext: GraphicsContext) {
+        if (morphEndpointContext !== graphicsContext) {
+            anchorEndpointRecording.release(morphEndpointContext)
+            destinationEndpointRecording.release(morphEndpointContext)
+            morphEndpointContext = graphicsContext
+        }
         if (atlasPasses == null) atlasPasses = NativeGlassAtlasPasses(graphicsContext)
         atlasProducer = producer
         atlasBacking = backing
@@ -313,11 +423,16 @@ class GlassMorphRenderer(
     }
 
     fun invalidateRecording() {
+        anchorEndpointRecording.key = null
+        destinationEndpointRecording.key = null
         recordedViewport = null
         packedMaterialRecording = null
     }
 
     fun release() {
+        anchorEndpointRecording.release(morphEndpointContext)
+        destinationEndpointRecording.release(morphEndpointContext)
+        morphEndpointContext = null
         desktopLayers.clear()
         if (isRuntimeShaderSupported() && shaderDelegate.isInitialized()) shader?.let { bindLiquidMenuField(it, null) }
         if (isRuntimeShaderSupported() && highlightDelegate.isInitialized()) {
@@ -495,12 +610,23 @@ class GlassMorphRenderer(
         val viewportChanged = recordedViewport != viewport
         val anchorSample = anchorBackdrop?.takeIf { progress < 1f }
         val backdropProgress = if (anchorSample == null) 1f else progress
-        val backdropChanged = recordedAnchorBackdrop !== anchorSample || recordedBackdropProgress != backdropProgress
+        val backdropChanged = recordedMainBackdrop !== backdrop ||
+            recordedAnchorBackdrop !== anchorSample || recordedBackdropProgress != backdropProgress
         // A drag may redraw the menu with the same backdrop. Only recapture live menu
         // sources when the viewport moves or the presenting window publishes new pixels.
         val sourceChanged = revision != null &&
             (refreshableSource?.refreshWhileMoving != true || revision != recordedBackdropRevision)
-        if (appearance.usesBackdrop && (viewportChanged || backdropChanged || sourceChanged)) {
+        val root = backdropRootOverride?.invoke()?.takeIf { it.isAttached } ?: coordinates.findRootCoordinates()
+        val mixing = appearance.usesBackdrop && anchorSample != null && backdropProgress != 0f
+        val anchorKey = if (mixing && anchorSample != null) {
+            morphEndpointKey(anchorSample, root, viewport, recordedLayoutDirection)
+        } else null
+        val destinationKey = if (mixing) {
+            morphEndpointKey(backdrop, root, viewport, recordedLayoutDirection)
+        } else null
+        val endpointsChanged = mixing && (anchorEndpointRecording.key != anchorKey ||
+            destinationEndpointRecording.key != destinationKey)
+        if (appearance.usesBackdrop && (viewportChanged || backdropChanged || sourceChanged || endpointsChanged)) {
             val bufferSize = IntSize(
                 ceil(viewport.width * renderScale).toInt(),
                 ceil(viewport.height * renderScale).toInt(),
@@ -514,7 +640,6 @@ class GlassMorphRenderer(
             source.clip = true
             refracted.clip = true
             source.renderEffect = sourceEffect
-            val root = coordinates.findRootCoordinates()
             desktopLayers.record(source,
                 density = this@GlassMorphRenderer.density,
                 layoutDirection = recordedLayoutDirection,
@@ -529,16 +654,9 @@ class GlassMorphRenderer(
                     val previousSize = drawContext.size
                     drawContext.size = Size(root.size.width.toFloat(), root.size.height.toFloat())
                     try {
-                        fun DrawScope.drawSample(sample: Backdrop) {
-                            if (sample is ViewportBackdrop) {
-                                with(sample) { drawViewport(this@GlassMorphRenderer.density, root, viewport) }
-                            } else {
-                                with(sample) { drawBackdrop(this@GlassMorphRenderer.density, root, null) }
-                            }
-                        }
                         when {
-                            anchorSample == null -> drawSample(backdrop)
-                            backdropProgress == 0f -> drawSample(anchorSample)
+                            anchorSample == null -> drawMorphEndpoint(backdrop, root, viewport)
+                            backdropProgress == 0f -> drawMorphEndpoint(anchorSample, root, viewport)
                             else -> {
                                 // Interpolate the raw premultiplied samples in the
                                 // existing capture band, then apply one glass filter.
@@ -547,7 +665,7 @@ class GlassMorphRenderer(
                                 backdropBlendPaint.blendMode = BlendMode.SrcOver
                                 canvas.saveLayer(viewport, backdropBlendPaint)
                                 try {
-                                    drawSample(anchorSample)
+                                    drawMorphEndpoint(anchorSample, root, viewport, anchorEndpointRecording, anchorKey)
                                 } finally {
                                     canvas.restore()
                                 }
@@ -555,7 +673,7 @@ class GlassMorphRenderer(
                                 backdropBlendPaint.blendMode = BlendMode.Plus
                                 canvas.saveLayer(viewport, backdropBlendPaint)
                                 try {
-                                    drawSample(backdrop)
+                                    drawMorphEndpoint(backdrop, root, viewport, destinationEndpointRecording, destinationKey)
                                 } finally {
                                     canvas.restore()
                                 }
@@ -574,9 +692,14 @@ class GlassMorphRenderer(
                 ) { drawLayer(source) }
             }
             recordedViewport = viewport
+            recordedMainBackdrop = backdrop
             recordedAnchorBackdrop = anchorSample
             recordedBackdropProgress = backdropProgress
             recordedBackdropRevision = revision
+        }
+        if (!mixing) {
+            anchorEndpointRecording.release(morphEndpointContext)
+            destinationEndpointRecording.release(morphEndpointContext)
         }
         val clearFraction = if (sourceFilterProgress == null) {
             if (materialPreset == NavigationGlassMaterial.Clear) 1f else 0f

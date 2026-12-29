@@ -13,22 +13,28 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -48,6 +54,37 @@ internal class GlasmioOverscrollEffect : OverscrollEffect {
     internal var framePeriodSeconds = 1f / 60f
     private var activeFling: Job? = null
     private var edgeRemainder = Offset.Zero
+    private var nonTouchScroll = false
+    private var nonTouchRelease: Job? = null
+
+    internal fun onNonTouchInput() {
+        nonTouchScroll = true
+    }
+
+    internal fun onDragInput() {
+        // A press may be an ordinary click, not a drag. Only a consumed drag
+        // may take over the pending wheel release.
+        nonTouchScroll = false
+    }
+
+    private fun cancelNonTouchRelease() {
+        nonTouchRelease?.cancel()
+        nonTouchRelease = null
+    }
+
+    private fun armNonTouchRelease() {
+        cancelNonTouchRelease()
+        if (!isInProgress) return
+        nonTouchRelease = launchAnimation?.invoke {
+            // Wheel and high-resolution trackpad events are delivered as discrete Scroll
+            // events by desktop backends, without guaranteed drag-end / onPostFling.
+            // Let the last small scroll animation finish, then re-use the touch spring.
+            delay(NonTouchSettleMillis)
+            nonTouchRelease = null
+            x.release(0f)
+            y.release(0f)
+        }
+    }
 
     override val isInProgress: Boolean get() = x.active || y.active
     override val node: DelegatableNode = GlasmioOverscrollNode(this)
@@ -153,10 +190,12 @@ internal class GlasmioOverscrollEffect : OverscrollEffect {
         val remaining = adjusted - performScroll(adjusted)
         y.drag(remaining.y)
         x.drag(remaining.x)
+        if (nonTouchScroll) armNonTouchRelease() else cancelNonTouchRelease()
         return delta
     }
 
     override suspend fun applyToFling(velocity: Velocity, performFling: suspend (Velocity) -> Velocity) {
+        cancelNonTouchRelease()
         val owner = currentCoroutineContext().job
         activeFling = owner
         edgeRemainder = Offset.Zero
@@ -174,6 +213,8 @@ internal class GlasmioOverscrollEffect : OverscrollEffect {
     }
 
     fun detach() {
+        onDragInput()
+        cancelNonTouchRelease()
         activeFling = null
         launchAnimation = null
         invalidateNodePlacement = null
@@ -186,7 +227,17 @@ internal class GlasmioOverscrollEffect : OverscrollEffect {
 
 private class GlasmioOverscrollNode(
     val effect: GlasmioOverscrollEffect,
-) : Modifier.Node(), CompositionLocalConsumerModifierNode, LayoutModifierNode {
+) : Modifier.Node(), CompositionLocalConsumerModifierNode, LayoutModifierNode, PointerInputModifierNode {
+
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+        if (pass != PointerEventPass.Initial) return
+        when (pointerEvent.type) {
+            PointerEventType.Scroll, PointerEventType.PanStart, PointerEventType.PanMove -> effect.onNonTouchInput()
+            PointerEventType.Press -> effect.onDragInput()
+        }
+    }
+
+    override fun onCancelPointerInput() = Unit
 
     override fun onAttach() {
         updateEnvironment()
@@ -220,6 +271,8 @@ private class GlasmioOverscrollNode(
         }
     }
 }
+
+private const val NonTouchSettleMillis = 120L
 
 internal object SpringMath {
     private const val MaxFrameSeconds = 0.016f

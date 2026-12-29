@@ -63,7 +63,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
@@ -149,7 +148,7 @@ fun GlasmioAlertDialog(
         usePlatformDefaultWidth = false,
     )
     val dismiss = { if (visible) onDismissRequest() }
-    Dialog(onDismissRequest = dismiss, properties = fullScreenProperties) {
+    GlasmioPlatformDialog(onDismissRequest = dismiss, properties = fullScreenProperties) {
         val focusManager = LocalFocusManager.current
         val isPresentationSettled = remember { { currentVisible && presentationSettled } }
         LaunchedEffect(visible) {

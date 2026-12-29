@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kyant.shapes.RoundedRectangle
 import com.kyant.shapes.RoundedRectangularShape
+import io.github.neoruaa.glasmio.glass.observeGlassMouseHover
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.GlasmioMenuDragSelection
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
@@ -513,13 +514,17 @@ internal fun Modifier.menuDragTarget(
         }
     } else this
     val color = menuSelectionColor()
-    return positioned.drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        onDrawBehind {
-            val progress = pressProgress()
-            if (progress > 0f) drawOutline(outline, color.copy(alpha = color.alpha * progress))
+    val mouseHovered = remember(enabled) { mutableStateOf(false) }
+    return positioned.observeGlassMouseHover(enabled) { position, _ -> mouseHovered.value = position != null }
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            onDrawBehind {
+                val pressed = pressProgress()
+                val progress = if (pressed > 0f) pressed
+                    else if (mouseHovered.value && targets?.drag?.position == null) 0.72f else 0f
+                if (progress > 0f) drawOutline(outline, color.copy(alpha = color.alpha * progress))
+            }
         }
-    }
 }
 
 private fun Shape.selectionRadius(size: Size, direction: LayoutDirection, density: Density): Float = when (this) {

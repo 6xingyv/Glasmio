@@ -7,6 +7,9 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
+// Resolve the same source publications when included by Bell or Clef.
+val sourceDesktopSettings = settingsDir.resolve("../../../gradle/windows-desktop/source-build.settings.gradle")
+if (sourceDesktopSettings.isFile) apply(from = sourceDesktopSettings)
 rootProject.name = "GlasmioDesktop"
 include("glasmio-core", "glasmio-icons", "glasmio-glass", "glasmio-ui",
-    "glasmio-preference", "glasmio-scaffold", "desktop-sample")
+    "glasmio-preference", "glasmio-scaffold", "glasmio-window", "desktop-sample")

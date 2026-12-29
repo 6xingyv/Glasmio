@@ -26,7 +26,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import io.github.neoruaa.glasmio.core.glasmioSafeDrawing
@@ -144,7 +143,7 @@ fun GlasmioMessageContextMenu(
         val positionProvider = remember { object : PopupPositionProvider {
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize) = IntOffset.Zero
         } }
-        Popup(positionProvider, onDismissRequest = { currentExpandedChange(false) }, properties = PopupProperties(
+        GlasmioPlatformPopup(positionProvider, onDismissRequest = { currentExpandedChange(false) }, properties = PopupProperties(
             focusable = expanded, dismissOnBackPress = expanded, dismissOnClickOutside = expanded,
             clippingEnabled = false,
         )) {

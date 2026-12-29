@@ -59,12 +59,15 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.isLocalColorFill
 import io.github.neoruaa.glasmio.glass.render.backdrops.isUnitTranslation
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberBoundedLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.recordOwnedUniformBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.preservesContent
 import io.github.neoruaa.glasmio.glass.render.backdrops.recordingSignature
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.internal.traceGlasmioRender
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.ceil
+import kotlin.math.floor
 
 val LocalGlassBackdrop = compositionLocalOf<Backdrop> {
     error("Glass controls must be hosted by GlasmioBackdropHost or GlasmioBackdropProvider")
@@ -144,7 +147,7 @@ fun GlasmioBackdropHost(
     modifier: Modifier = Modifier,
     sampledContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
     overlayContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
-) = BackdropHost(modifier, uniformFill = false, bounded = false, sampledContent, overlayContent)
+) = BackdropHost(modifier, uniformColor = Color.Unspecified, bounded = false, sampledContent, overlayContent)
 
 /** When requested, each material samples within the source bounds, including after later layer changes. */
 @Composable
@@ -153,7 +156,7 @@ fun GlasmioBackdropHost(
     modifier: Modifier = Modifier,
     sampledContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
     overlayContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
-) = BackdropHost(modifier, uniformFill = false, bounded = sampledContentClipped, sampledContent, overlayContent)
+) = BackdropHost(modifier, uniformColor = Color.Unspecified, bounded = sampledContentClipped, sampledContent, overlayContent)
 
 /**
  * A [GlasmioBackdropHost] whose sampled content is [sampledColor] filling the host.
@@ -167,29 +170,33 @@ fun GlasmioBackdropHost(
     sampledColor: Color,
     modifier: Modifier = Modifier,
     overlayContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
-) = BackdropHost(modifier, uniformFill = true, bounded = false, { Box(Modifier.fillMaxSize().background(sampledColor)) }, overlayContent)
+) = BackdropHost(modifier, uniformColor = sampledColor, bounded = false, { Box(Modifier.fillMaxSize().background(sampledColor)) }, overlayContent)
 
 @Composable
 private fun BackdropHost(
     modifier: Modifier,
-    uniformFill: Boolean,
+    uniformColor: Color,
     bounded: Boolean,
     sampledContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
     overlayContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
 ) {
     val backdrop = if (bounded) rememberBoundedLayerBackdrop() else rememberLayerBackdrop()
     // The fill draws nothing else and covers the layer bounds exactly.
-    backdrop.fillsBoundsUniformly = uniformFill
+    backdrop.fillsBoundsUniformly = uniformColor != Color.Unspecified
+    val opticalBackdrop = rememberPrivateWindowOpticsBehind(backdrop)
     CompositionLocalProvider(
-        LocalGlassBackdrop provides backdrop,
-        LocalControlLensHostBackdrop provides backdrop,
-        LocalBlurBackdrop provides backdrop,
+        LocalGlassBackdrop provides opticalBackdrop,
+        LocalControlLensHostBackdrop provides opticalBackdrop,
+        LocalBlurBackdrop provides opticalBackdrop,
     ) {
         Box(modifier) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(backdrop, reuseContent = true)
+                    .then(
+                        if (uniformColor == Color.Unspecified) Modifier.layerBackdrop(backdrop, reuseContent = true)
+                        else Modifier.recordOwnedUniformBackdrop(backdrop, uniformColor)
+                    )
                     .trackBackdropPosition(backdrop),
             ) {
                 sampledContent(backdrop)
@@ -203,6 +210,17 @@ fun Modifier.glassBackdropSource(backdrop: LayerBackdrop): Modifier = layerBackd
 
 fun Modifier.glassBackdropSource(backdrop: LayerBackdrop, maxCaptureHeight: Dp): Modifier =
     layerBackdrop(backdrop, reuseContent = false, maxCaptureHeight = maxCaptureHeight)
+
+// Skiko may scale the desktop origin when transformToScreen is called on a
+// shrinking page. Within one Compose tree, stay in the common ancestor's space.
+private fun Matrix.tryLocalTransform(source: LayoutCoordinates, consumer: LayoutCoordinates): Boolean =
+    try {
+        consumer.transformFrom(source, this)
+        values.all { it.isFinite() }
+    } catch (_: Exception) {
+        // Detached or custom LayoutCoordinates may not support transformFrom.
+        false
+    }
 
 /** Weak values prevent modifier callbacks from retaining their backdrop keys and detached trees. */
 private val backdropSourcePositions = WeakHashMap<LayerBackdrop, WeakReference<LayoutCoordinates>>()
@@ -259,10 +277,49 @@ class CrossWindowBackdrop(
         layerBlock: (GraphicsLayerScope.() -> Unit)?,
     ) = drawSource(density, coordinates, refreshRaster = true)
 
+    /** Same-scene only: an exported frame/copy from another root needs its original draw path. */
+    internal fun morphEndpointSignature(
+        root: LayoutCoordinates,
+        density: Density,
+        allowSharedRaster: Boolean = false,
+    ): MorphEndpointSignature? {
+        if (!source.recordsContent || !source.graphicsLayer.preservesContent() ||
+            (rasterized != null && !allowSharedRaster) || !root.isAttached) return null
+        val origin = backdropSourcePositions[source]?.get()?.takeIf { it.isAttached } ?: return null
+        if (origin.findRootCoordinates() !== root) return null
+        val sourceSize = source.graphicsLayer.size
+        if (sourceSize.width <= 0 || sourceSize.height <= 0) return null
+        val captureRows = captureHeight?.let {
+            with(captureDensity ?: density) { it.roundToPx() }.coerceIn(0, sourceSize.height)
+        } ?: sourceSize.height
+        if (captureRows <= 0) return null
+        return try {
+            // Use the current same-root renderer's mapping and sample phase.
+            // If that path would fall back to screen conversion, do not cache.
+            sourceToGlass.reset()
+            if (!sourceToGlass.tryLocalTransform(origin, root) || !sourceToGlass.values.all { it.isFinite() }) null
+            else MorphEndpointSignature(
+                layer = rasterized ?: source.graphicsLayer,
+                coordinate = origin,
+                revision = source.recordingRevision,
+                sourceSize = sourceSize,
+                coordinateSize = origin.size,
+                captureRows = captureRows,
+                captureTop = if (captureFromTop) 0 else sourceSize.height - captureRows,
+                renderScale = if (rasterized == null) 1f else renderScale,
+                transform = sourceToGlass.values.copyOf(),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     internal fun DrawScope.drawSource(
         density: Density,
         coordinates: LayoutCoordinates?,
         refreshRaster: Boolean,
+        scopedTiles: SharedBackdropTiles? = null,
+        inputWindow: Rect? = null,
     ) {
         val glassCoordinates = coordinates ?: return
         if (!glassCoordinates.isAttached) return
@@ -279,6 +336,34 @@ class CrossWindowBackdrop(
             with(captureDensity ?: density) { it.roundToPx() }.coerceIn(0, sourceSize.height)
         } ?: sourceSize.height
         val captureTop = if (captureFromTop) 0 else sourceSize.height - captureRows
+        if (scopedTiles != null && inputWindow != null && rasterized != null &&
+            !crossWindow && renderScale == .5f
+        ) {
+            sourceToGlass.reset()
+            val localMapping = sourceToGlass.tryLocalTransform(sourceCoordinates, glassCoordinates)
+            val x = sourceToGlass.values[12]
+            val y = sourceToGlass.values[13]
+            // Do not change pixels for fractional translation, off-axis transforms,
+            // cross-window capture, or a source with nonstandard recording bounds.
+            if (localMapping && sourceCoordinates.size == sourceSize && sourceToGlass.isUnitTranslation() &&
+                x == floor(x) && y == floor(y)
+            ) {
+                val key = sharedBackdropTile(
+                    sourceSize, captureTop, captureRows, inputWindow.translate(Offset(-x, -y)),
+                )
+                if (key != null) {
+                    val cropped = scopedTiles.acquire(this, source, key) { clipped, extent -> clipped.setGlassBounds(extent) }
+                    if (cropped != null) {
+                        withTransform({
+                            transform(sourceToGlass)
+                            translate(key.logicalLeft, key.logicalTop)
+                            scale(2f, 2f, Offset.Zero)
+                        }) { drawLayer(cropped) }
+                        return
+                    }
+                }
+            }
+        }
         val layer = rasterized?.also { cached ->
             val bufferSize = IntSize(
                 ceil(sourceSize.width * renderScale).toInt(),
@@ -308,11 +393,17 @@ class CrossWindowBackdrop(
         // Include ancestor scale/translation so the sampled page stays screen-anchored
         // while the sheet shrinks during predictive back. This also includes layerBlock.
         sourceToGlass.reset()
-        sourceCoordinates.transformToScreen(sourceToGlass)
-        screenToGlass.reset()
-        glassCoordinates.transformToScreen(screenToGlass)
-        screenToGlass.invert()
-        sourceToGlass *= screenToGlass
+        // Different Compose roots (including separate owners on the same HWND) need
+        // screen coordinates. Attached custom coordinates can lack transformFrom too.
+        if (crossWindow || !sourceToGlass.tryLocalTransform(sourceCoordinates, glassCoordinates)) {
+            if (!sourceCoordinates.isAttached || !glassCoordinates.isAttached) return
+            sourceToGlass.reset()
+            sourceCoordinates.transformToScreen(sourceToGlass)
+            screenToGlass.reset()
+            glassCoordinates.transformToScreen(screenToGlass)
+            screenToGlass.invert()
+            sourceToGlass *= screenToGlass
+        }
         withTransform({
             transform(sourceToGlass)
             translate(0f, captureTop.toFloat())
@@ -413,9 +504,13 @@ fun rememberSharedGlassBackdrop(base: Backdrop, source: LayerBackdrop): Backdrop
     val full = rememberGraphicsLayer()
     val top = rememberGraphicsLayer()
     val bottom = rememberGraphicsLayer()
+    val tile0 = rememberGraphicsLayer()
+    val tile1 = rememberGraphicsLayer()
+    val tile2 = rememberGraphicsLayer()
+    val tiles = remember(tile0, tile1, tile2) { SharedBackdropTiles(listOf(tile0, tile1, tile2)) }
     val density = LocalDensity.current
     return remember(base, source, full, top, bottom, density) {
-        SharedGlassBackdrop(base, source, full, bottom, topRaster = top, captureDensity = density)
+        SharedGlassBackdrop(base, source, full, bottom, scopedTiles = tiles, topRaster = top, captureDensity = density)
     }
 }
 
@@ -425,16 +520,97 @@ fun rememberSharedGlassBackdrop(base: Backdrop, source: LayerBackdrop): Backdrop
  */
 @Composable
 fun rememberDetachedSharedGlassBackdrop(backdrop: Backdrop, enabled: () -> Boolean): Backdrop {
-    val shared = backdrop as? SharedGlassBackdrop ?: return backdrop
+    val optical = backdrop as? PrivateWindowOpticsBackdrop
+    val shared = (optical?.app ?: backdrop) as? SharedGlassBackdrop ?: return backdrop
     if (!enabled()) return backdrop
     val full = rememberGraphicsLayer()
     val top = rememberGraphicsLayer()
     val bottom = rememberGraphicsLayer()
-    return remember(shared, full, top, bottom) { shared.withPrivateLayers(full, top, bottom) }
+    return remember(optical, shared, full, top, bottom) {
+        val detached = shared.withPrivateLayers(full, top, bottom)
+        if (optical == null) detached else PrivateWindowOpticsBackdrop(optical.lower, detached)
+    }
 }
 
-internal fun Backdrop.sharedGlassRecordingSignature(consumer: LayoutCoordinates, region: Rect): Any? =
-    (this as? SharedGlassBackdrop)?.recordingSignature(consumer, region)
+/** Draw only the complete, padded input footprint of a built-in filter. */
+internal fun DrawScope.drawScopedSharedGlassSource(
+    backdrop: Backdrop,
+    density: Density,
+    coordinates: LayoutCoordinates,
+    inputWindow: Rect,
+): Boolean = when (backdrop) {
+    is SharedGlassBackdrop -> with(backdrop) { drawScoped(density, coordinates, inputWindow) }
+    is PrivateWindowOpticsBackdrop -> backdrop.drawScoped(this, density, coordinates, inputWindow)
+    else -> false
+}
+
+internal fun Backdrop.sharedGlassRecordingSignature(consumer: LayoutCoordinates, region: Rect): Any? = when (this) {
+    is SharedGlassBackdrop -> recordingSignature(consumer, region)
+    is PrivateWindowOpticsBackdrop -> scopedRecordingSignature(consumer, region)
+    else -> null
+}
+
+/**
+ * Keep the lower optical source at its existing scale/phase. Only its already-recorded layer
+ * is replayed into the consumer's padded recording. The upper source may use a half-scale
+ * tile, but its phase is the one chosen by the original SharedGlassBackdrop draw.
+ */
+private fun PrivateWindowOpticsBackdrop.canScope(
+    consumer: LayoutCoordinates,
+    shared: SharedGlassBackdrop,
+): Boolean {
+    val optical = lower as? LayerBackdrop ?: return false
+    return optical.hasAlignedOpticalRecording(consumer, scopeTransform) &&
+        shared.hasAlignedRecording(consumer, scopeTransform)
+}
+
+private fun PrivateWindowOpticsBackdrop.scopedRecordingSignature(consumer: LayoutCoordinates, region: Rect): Any? {
+    val shared = app as? SharedGlassBackdrop ?: return null
+    val optical = lower as? LayerBackdrop ?: return null
+    if (!canScope(consumer, shared)) return null
+    val opticalTransform = optical.recordingSignature(consumer, region) ?: return null
+    val upper = shared.scopedRecordingSignature(consumer, region) ?: return null
+    return OpticalSharedRecordingSignature(optical, optical.recordingRevision, optical.graphicsLayer.size,
+        opticalTransform, upper, region)
+}
+
+private data class OpticalSharedRecordingSignature(
+    val layer: LayerBackdrop,
+    val revision: Long,
+    val size: IntSize,
+    val transform: Any,
+    val upper: Any,
+    val region: Rect,
+)
+
+private fun LayerBackdrop.hasAlignedOpticalRecording(consumer: LayoutCoordinates, scratch: Matrix): Boolean {
+    val origin = layerCoordinates?.takeIf { it.isAttached } ?: return false
+    if (!consumer.isAttached || origin.findRootCoordinates() !== consumer.findRootCoordinates() ||
+        origin.size != graphicsLayer.size || origin.size.width <= 0 || origin.size.height <= 0 ||
+        !graphicsLayer.preservesContent()
+    ) return false
+    scratch.reset()
+    if (!scratch.tryLocalTransform(origin, consumer) || !scratch.isUnitTranslation()) return false
+    return scratch.values[12] == floor(scratch.values[12]) && scratch.values[13] == floor(scratch.values[13])
+}
+
+private fun PrivateWindowOpticsBackdrop.drawScoped(
+    scope: DrawScope,
+    density: Density,
+    coordinates: LayoutCoordinates,
+    inputWindow: Rect,
+): Boolean {
+    val shared = app as? SharedGlassBackdrop ?: return false
+    if (!canScope(coordinates, shared)) return false
+    with(scope) {
+        with(lower) { drawBackdrop(density, coordinates, null) }
+        // A saturated slot set or unsupported tile falls back to the exact original band.
+        if (!with(shared) { drawScoped(density, coordinates, inputWindow) }) {
+            with(shared) { drawBackdrop(density, coordinates, null) }
+        }
+    }
+    return true
+}
 
 /** A morph records in root coordinates, but only needs pixels inside its capture viewport. */
 interface ViewportBackdrop : Backdrop {
@@ -458,6 +634,7 @@ private class SharedGlassBackdrop(
     bottomRaster: GraphicsLayer?,
     topRaster: GraphicsLayer? = null,
     private val captureDensity: Density? = null,
+    private val scopedTiles: SharedBackdropTiles? = null,
 ) : ViewportBackdrop {
     private val full: CrossWindowBackdrop = CrossWindowBackdrop(source, fullRaster, renderScale = 0.5f)
     private val top: CrossWindowBackdrop? = topRaster?.let {
@@ -490,6 +667,15 @@ private class SharedGlassBackdrop(
         return source.recordingSignature(consumer, region)
     }
 
+    fun hasAlignedRecording(consumer: LayoutCoordinates, scratch: Matrix): Boolean =
+        base === source && scopedTiles != null && source.recordsContent &&
+            source.hasAlignedOpticalRecording(consumer, scratch)
+
+    fun scopedRecordingSignature(consumer: LayoutCoordinates, region: Rect): Any? {
+        val transform = recordingSignature(consumer, region) ?: return null
+        return listOf(source, source.recordingRevision, source.graphicsLayer.size, transform)
+    }
+
     internal fun boundedSamples(coordinates: LayoutCoordinates, logicalSize: Size): Rect? {
         val lower = base.boundedSampleRegion(coordinates, logicalSize) ?: return null
         val recorded = backdropSourcePositions[source]?.get()?.takeIf { it.isAttached } ?: return null
@@ -498,11 +684,8 @@ private class SharedGlassBackdrop(
         // Both private rasterized sources are clipped to their physical buffer. The bottom band
         // never extends above the full source. Ceil and linear filtering can reach its outer texel.
         sampleToConsumer.reset()
-        recorded.transformToScreen(sampleToConsumer)
-        screenToConsumerBounds.reset()
-        coordinates.transformToScreen(screenToConsumerBounds)
-        screenToConsumerBounds.invert()
-        sampleToConsumer *= screenToConsumerBounds
+        // Same-root only (guarded above); use the same mapping as drawSource.
+        if (!sampleToConsumer.tryLocalTransform(recorded, coordinates)) return null
         if (!sampleToConsumer.isUnitTranslation()) return null
         val upper = sampleToConsumer.map(Rect(-4f, -4f, recorded.size.width + 4f, recorded.size.height + 4f))
         return Rect(minOf(lower.left, upper.left), minOf(lower.top, upper.top),
@@ -510,9 +693,8 @@ private class SharedGlassBackdrop(
     }
 
     private val sampleToConsumer = Matrix()
-    private val screenToConsumerBounds = Matrix()
 
-    private fun sample(density: Density, coordinates: LayoutCoordinates?, viewport: Rect): Backdrop {
+    private fun sample(density: Density, coordinates: LayoutCoordinates?, viewport: Rect): CrossWindowBackdrop {
         if (coordinates?.isAttached != true) return full
         if (source.snapshotTransformIn(coordinates, sampleToConsumer.values) == null) return full
         sampleToConsumer.invert()
@@ -525,6 +707,13 @@ private class SharedGlassBackdrop(
         if (top != null && bounds.bottom + padding <= bandHeight) return top
         val bandTop = source.graphicsLayer.size.height - bandHeight
         return if (bounds.top - padding >= bandTop) bottom else full
+    }
+
+    fun morphEndpointSignature(root: LayoutCoordinates, density: Density, viewport: Rect): MorphEndpointSignature? {
+        // A separate base backdrop can execute arbitrary draw code. In Bell's navigation
+        // shared source the base is the source itself and the only draw is the selected tile.
+        if (base !== source) return null
+        return sample(density, root, viewport).morphEndpointSignature(root, density, allowSharedRaster = true)
     }
 
     private fun DrawScope.drawSample(
@@ -545,6 +734,16 @@ private class SharedGlassBackdrop(
         }
     }
 
+    fun DrawScope.drawScoped(density: Density, coordinates: LayoutCoordinates, inputWindow: Rect): Boolean {
+        if (base !== source || scopedTiles == null || !source.recordsContent ||
+            !source.graphicsLayer.preservesContent()) return false
+        // Preserve which original full/top/bottom band the default draw would
+        // select. A bottom band's sampling phase does not have to match the full raster.
+        val selected = sample(density, coordinates, Rect(Offset.Zero, size))
+        with(selected) { drawSource(density, coordinates, true, scopedTiles, inputWindow) }
+        return true
+    }
+
     override fun DrawScope.drawBackdrop(
         density: Density,
         coordinates: LayoutCoordinates?,
@@ -561,6 +760,76 @@ private class SharedGlassBackdrop(
     ) {
         if (base !== source) with(base) { drawBackdrop(density, coordinates, null) }
         drawSample(density, coordinates, viewport, null)
+    }
+}
+
+/**
+ * Only sources with fully described draw commands opt in. External callbacks and unknown
+ * scene wrappers keep the old replay. The display-list dependency remains live for child layers.
+ */
+internal fun Backdrop.morphEndpointSignature(
+    root: LayoutCoordinates, density: Density, viewport: Rect,
+): Any? = when (this) {
+    is LayerBackdrop -> morphRecordedEndpointSignature(root, allowOpticalUnderlay = false)
+    is SharedGlassBackdrop -> morphEndpointSignature(root, density, viewport)
+    is PrivateWindowOpticsBackdrop -> {
+        // This wrapper uses drawBackdrop (not drawViewport) for both children.
+        // A nested SharedGlassBackdrop therefore selects its whole-scene source.
+        val full = Rect(Offset.Zero, Size(root.size.width.toFloat(), root.size.height.toFloat()))
+        // The private underlay is a LayerBackdrop with an explicit capture draw
+        // callback. Replay still draws only its already-recorded GraphicsLayer;
+        // the callback runs on source recording and bumps recordingRevision.
+        val lowerKey = (lower as? LayerBackdrop)?.morphRecordedEndpointSignature(root, allowOpticalUnderlay = true)
+        val appKey = app.morphEndpointSignature(root, density, full)
+        if (lowerKey == null || appKey == null) null else lowerKey to appKey
+    }
+    is CrossWindowBackdrop -> morphEndpointSignature(root, density)
+    is SettledBackdrop -> morphEndpointSignature(root, density, viewport)
+    else -> null
+}
+
+private fun LayerBackdrop.morphRecordedEndpointSignature(
+    root: LayoutCoordinates,
+    allowOpticalUnderlay: Boolean,
+): MorphEndpointSignature? {
+    val origin = layerCoordinates ?: return null
+    if (!origin.isAttached || (!recordsContent && !allowOpticalUnderlay) || !graphicsLayer.preservesContent() ||
+        origin.findRootCoordinates() !== root || graphicsLayer.size.width <= 0 || graphicsLayer.size.height <= 0
+    ) return null
+    val transform = FloatArray(16)
+    return snapshotTransformIn(root, transform)?.let { extent ->
+        MorphEndpointSignature(graphicsLayer, origin, recordingRevision, graphicsLayer.size,
+            extent, 0, 0, 1f, transform)
+    }
+}
+
+internal class MorphEndpointSignature(
+    private val layer: GraphicsLayer,
+    private val coordinate: LayoutCoordinates,
+    private val revision: Long,
+    private val sourceSize: IntSize,
+    private val coordinateSize: IntSize,
+    private val captureRows: Int,
+    private val captureTop: Int,
+    private val renderScale: Float,
+    private val transform: FloatArray,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is MorphEndpointSignature && layer === other.layer && coordinate === other.coordinate &&
+            revision == other.revision && sourceSize == other.sourceSize && coordinateSize == other.coordinateSize &&
+            captureRows == other.captureRows && captureTop == other.captureTop && renderScale == other.renderScale &&
+            transform.contentEquals(other.transform)
+
+    override fun hashCode(): Int {
+        var hash = System.identityHashCode(layer)
+        hash = 31 * hash + System.identityHashCode(coordinate)
+        hash = 31 * hash + revision.hashCode()
+        hash = 31 * hash + sourceSize.hashCode()
+        hash = 31 * hash + coordinateSize.hashCode()
+        hash = 31 * hash + captureRows
+        hash = 31 * hash + captureTop
+        hash = 31 * hash + renderScale.hashCode()
+        return 31 * hash + transform.contentHashCode()
     }
 }
 

@@ -3,6 +3,8 @@ package io.github.neoruaa.glasmio.ui
 
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.draw.drawWithCache
+import io.github.neoruaa.glasmio.glass.glassMouseHoverCoat
+import io.github.neoruaa.glasmio.glass.observeGlassMouseHover
 import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.glass.*
 import io.github.neoruaa.glasmio.icons.*
@@ -329,6 +331,7 @@ fun GlasmioSlider(
         mutableFloatStateOf(value.coerceIn(valueRange))
     }
     var dragging by remember(valueRange, enabled) { mutableStateOf(false) }
+    val mouseHovered = remember(enabled) { mutableStateOf(false) }
     val displayedValue = if (dragging) dragValue else currentValue
     val updateValue by rememberUpdatedState<(Float) -> Unit> { next ->
         val target = next.coerceIn(valueRange)
@@ -466,7 +469,10 @@ fun GlasmioSlider(
                         NativeControlLensStyle.SliderThumb,
                         horizontalProgress = { if (appearance.usesRefraction) animation.pressProgress else 0f },
                     )
-                    .then(thumbGlassModifier),
+                    .then(thumbGlassModifier)
+                    .then(if (enabled) Modifier.glassMouseHoverCoat(ConvexCapsule, colors.isDark) {
+                        mouseHovered.value && !dragging && animation.pressProgress <= 0.001f
+                    } else Modifier),
             )
         }
         val isLifted by remember(animation) { derivedStateOf { animation.pressProgress > 0f } }
@@ -475,6 +481,7 @@ fun GlasmioSlider(
         // coordinates subtracts its own movement and makes dragging feel damped.
         Box(
             Modifier.fillMaxSize()
+                .observeGlassMouseHover(enabled) { position, _ -> mouseHovered.value = position != null }
                 .pointerInput(enabled, valueRange, animation) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {

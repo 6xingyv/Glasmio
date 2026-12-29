@@ -61,12 +61,15 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.isLocalColorFill
 import io.github.neoruaa.glasmio.glass.render.backdrops.isUnitTranslation
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberBoundedLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.recordOwnedUniformBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.preservesContent
 import io.github.neoruaa.glasmio.glass.render.backdrops.recordingSignature
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.internal.traceGlasmioRender
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.ceil
+import kotlin.math.floor
 
 val LocalGlassBackdrop = compositionLocalOf<Backdrop> {
     error("Glass controls must be hosted by GlasmioBackdropHost or GlasmioBackdropProvider")
@@ -146,7 +149,7 @@ fun GlasmioBackdropHost(
     modifier: Modifier = Modifier,
     sampledContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
     overlayContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
-) = BackdropHost(modifier, uniformFill = false, bounded = false, sampledContent, overlayContent)
+) = BackdropHost(modifier, uniformColor = Color.Unspecified, bounded = false, sampledContent, overlayContent)
 
 /** When requested, each material samples within the source bounds, including after later layer changes. */
 @Composable
@@ -155,7 +158,7 @@ fun GlasmioBackdropHost(
     modifier: Modifier = Modifier,
     sampledContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
     overlayContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
-) = BackdropHost(modifier, uniformFill = false, bounded = sampledContentClipped, sampledContent, overlayContent)
+) = BackdropHost(modifier, uniformColor = Color.Unspecified, bounded = sampledContentClipped, sampledContent, overlayContent)
 
 /**
  * A [GlasmioBackdropHost] whose sampled content is [sampledColor] filling the host.
@@ -169,19 +172,19 @@ fun GlasmioBackdropHost(
     sampledColor: Color,
     modifier: Modifier = Modifier,
     overlayContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
-) = BackdropHost(modifier, uniformFill = true, bounded = false, { Box(Modifier.fillMaxSize().background(sampledColor)) }, overlayContent)
+) = BackdropHost(modifier, uniformColor = sampledColor, bounded = false, { Box(Modifier.fillMaxSize().background(sampledColor)) }, overlayContent)
 
 @Composable
 private fun BackdropHost(
     modifier: Modifier,
-    uniformFill: Boolean,
+    uniformColor: Color,
     bounded: Boolean,
     sampledContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
     overlayContent: @Composable BoxScope.(LayerBackdrop) -> Unit,
 ) {
     val backdrop = if (bounded) rememberBoundedLayerBackdrop() else rememberLayerBackdrop()
     // The fill draws nothing else and covers the layer bounds exactly.
-    backdrop.fillsBoundsUniformly = uniformFill
+    backdrop.fillsBoundsUniformly = uniformColor != Color.Unspecified
     CompositionLocalProvider(
         LocalGlassBackdrop provides backdrop,
         LocalControlLensHostBackdrop provides backdrop,
@@ -191,7 +194,10 @@ private fun BackdropHost(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(backdrop, reuseContent = true)
+                    .then(
+                        if (uniformColor == Color.Unspecified) Modifier.layerBackdrop(backdrop, reuseContent = true)
+                        else Modifier.recordOwnedUniformBackdrop(backdrop, uniformColor)
+                    )
                     .trackBackdropPosition(backdrop),
             ) {
                 sampledContent(backdrop)
@@ -243,6 +249,10 @@ class CrossWindowBackdrop(
     private var recordedSourceSize = IntSize.Zero
     private var recordedSourceRevision = -1L
     private var recordedSourceFrame: Int? = null
+    private var recordedCaptureTop = -1
+    private var recordedCaptureRows = -1
+    private var recordedLiveChild = false
+    internal var ownsLiveRaster = false
     internal var detachedSlot: DetachedSharedBackdrop.Slot? = null
 
     override val isCoordinatesDependent: Boolean get() = true
@@ -266,6 +276,8 @@ class CrossWindowBackdrop(
         density: Density,
         coordinates: LayoutCoordinates?,
         refreshRaster: Boolean,
+        scopedTiles: SharedBackdropTiles? = null,
+        inputWindow: Rect? = null,
     ) {
         val glassCoordinates = coordinates ?: return
         if (!glassCoordinates.isAttached) return
@@ -282,6 +294,38 @@ class CrossWindowBackdrop(
             with(captureDensity ?: density) { it.roundToPx() }.coerceIn(0, sourceSize.height)
         } ?: sourceSize.height
         val captureTop = if (captureFromTop) 0 else sourceSize.height - captureRows
+        if (scopedTiles != null && inputWindow != null && rasterized != null &&
+            !crossWindow && renderScale == .5f && detachedSlot == null
+        ) {
+            sourceToGlass.reset()
+            sourceCoordinates.transformToScreen(sourceToGlass)
+            screenToGlass.reset()
+            glassCoordinates.transformToScreen(screenToGlass)
+            screenToGlass.invert()
+            sourceToGlass *= screenToGlass
+            val x = sourceToGlass.values[12]
+            val y = sourceToGlass.values[13]
+            // Do not change pixels for fractional translation, off-axis transforms,
+            // cross-window capture, or a source with nonstandard recording bounds.
+            if (sourceCoordinates.size == sourceSize && sourceToGlass.isUnitTranslation() &&
+                x == floor(x) && y == floor(y)
+            ) {
+                val key = sharedBackdropTile(
+                    sourceSize, captureTop, captureRows, inputWindow.translate(Offset(-x, -y)),
+                )
+                if (key != null) {
+                    val cropped = scopedTiles.acquire(this, source, key) { _, _ -> }
+                    if (cropped != null) {
+                        withTransform({
+                            transform(sourceToGlass)
+                            translate(key.logicalLeft, key.logicalTop)
+                            scale(2f, 2f, Offset.Zero)
+                        }) { drawLayer(cropped) }
+                        return
+                    }
+                }
+            }
+        }
         val layer = rasterized?.also { cached ->
             val bufferSize = IntSize(
                 ceil(sourceSize.width * renderScale).toInt(),
@@ -295,8 +339,16 @@ class CrossWindowBackdrop(
                 ),
                 cached,
             )
+            // On the same Android hardware canvas, the viewport is a retained
+            // RenderNode reference to the original source. Source invalidation
+            // still redraws the consumers; the viewport's transform needs no new
+            // recording when only that child's display list changed.
+            val liveChild = ownsLiveRaster && !crossWindow && Build.VERSION.SDK_INT >= 29 &&
+                drawContext.canvas.nativeCanvas.isHardwareAccelerated
             if (cached.size != bufferSize || recordedSourceSize != sourceSize ||
-                recordedSourceRevision != source.recordingRevision ||
+                recordedCaptureTop != captureTop || recordedCaptureRows != captureRows ||
+                recordedLiveChild != liveChild ||
+                (!liveChild && recordedSourceRevision != source.recordingRevision) ||
                 (frame != null && recordedSourceFrame != frame) || detachedSlot?.recordedImage !== image
             ) {
                 cached.clip = true
@@ -319,6 +371,9 @@ class CrossWindowBackdrop(
                 recordedSourceSize = sourceSize
                 recordedSourceRevision = source.recordingRevision
                 recordedSourceFrame = frame
+                recordedCaptureTop = captureTop
+                recordedCaptureRows = captureRows
+                recordedLiveChild = liveChild
             }
             if (image == null) slot?.requestWhenLive()
         } ?: source.graphicsLayer
@@ -440,9 +495,13 @@ fun rememberSharedGlassBackdrop(base: Backdrop, source: LayerBackdrop): Backdrop
     val full = rememberGraphicsLayer()
     val top = rememberGraphicsLayer()
     val bottom = rememberGraphicsLayer()
+    val tile0 = rememberGraphicsLayer()
+    val tile1 = rememberGraphicsLayer()
+    val tile2 = rememberGraphicsLayer()
+    val tiles = remember(tile0, tile1, tile2) { SharedBackdropTiles(listOf(tile0, tile1, tile2)) }
     val density = LocalDensity.current
     return remember(base, source, full, top, bottom, density) {
-        SharedGlassBackdrop(base, source, full, bottom, topRaster = top, captureDensity = density)
+        SharedGlassBackdrop(base, source, full, bottom, scopedTiles = tiles, topRaster = top, captureDensity = density)
     }
 }
 
@@ -482,6 +541,17 @@ internal fun Backdrop.observeDetachedSharedBackdrop(
 internal fun Backdrop.hasDeferredSharedCapture(): Boolean =
     this is SharedGlassBackdrop && hasDeferredCapture
 
+/** Draw only the complete, padded input footprint of a built-in filter. */
+internal fun DrawScope.drawScopedSharedGlassSource(
+    backdrop: Backdrop,
+    density: Density,
+    coordinates: LayoutCoordinates,
+    inputWindow: Rect,
+): Boolean {
+    val shared = backdrop as? SharedGlassBackdrop ?: return false
+    return with(shared) { drawScoped(density, coordinates, inputWindow) }
+}
+
 internal fun Backdrop.sharedGlassRecordingSignature(consumer: LayoutCoordinates, region: Rect): Any? =
     (this as? SharedGlassBackdrop)?.recordingSignature(consumer, region)
 
@@ -510,19 +580,22 @@ private class SharedGlassBackdrop(
     private val liveFallback: SharedGlassBackdrop? = null,
     topRaster: GraphicsLayer? = null,
     private val captureDensity: Density? = null,
+    private val scopedTiles: SharedBackdropTiles? = null,
 ) : ViewportBackdrop {
     private val full: CrossWindowBackdrop = liveFallback?.full ?: CrossWindowBackdrop(source, fullRaster, renderScale = 0.5f).apply {
         detachedSlot = detachedCapture?.full
+        ownsLiveRaster = true
     }
     private val top: CrossWindowBackdrop? = liveFallback?.top ?: topRaster?.let {
         CrossWindowBackdrop(source, it, renderScale = 0.5f, captureHeight = EdgeCaptureHeight,
-            captureFromTop = true, captureDensity = captureDensity)
+            captureFromTop = true, captureDensity = captureDensity).apply { ownsLiveRaster = true }
     }
     private val bottom: CrossWindowBackdrop = liveFallback?.bottom ?: CrossWindowBackdrop(
         source, bottomRaster, renderScale = 0.5f, captureHeight = EdgeCaptureHeight,
         captureDensity = captureDensity,
     ).apply {
         detachedSlot = detachedCapture?.bottom
+        ownsLiveRaster = true
     }
 
     fun withDetachedCapture(
@@ -585,7 +658,7 @@ private class SharedGlassBackdrop(
     private val sampleToConsumer = Matrix()
     private val screenToConsumerBounds = Matrix()
 
-    private fun sample(density: Density, coordinates: LayoutCoordinates?, viewport: Rect): Backdrop {
+    private fun sample(density: Density, coordinates: LayoutCoordinates?, viewport: Rect): CrossWindowBackdrop {
         if (coordinates?.isAttached != true) return full
         if (source.snapshotTransformIn(coordinates, sampleToConsumer.values) == null) return full
         sampleToConsumer.invert()
@@ -616,6 +689,16 @@ private class SharedGlassBackdrop(
         }) {
             with(selected) { drawBackdrop(density, coordinates, layerBlock) }
         }
+    }
+
+    fun DrawScope.drawScoped(density: Density, coordinates: LayoutCoordinates, inputWindow: Rect): Boolean {
+        if (base !== source || scopedTiles == null || !source.recordsContent ||
+            !source.graphicsLayer.preservesContent() || deferredCapture != null || detachedCapture != null) return false
+        // Preserve which original full/top/bottom band the default draw would
+        // select. A bottom band's sampling phase does not have to match the full raster.
+        val selected = sample(density, coordinates, Rect(Offset.Zero, size))
+        with(selected) { drawSource(density, coordinates, true, scopedTiles, inputWindow) }
+        return true
     }
 
     override fun DrawScope.drawBackdrop(

@@ -70,6 +70,17 @@ internal fun GraphicsLayer.setGlassBounds(extent: IntSize) {
     if (clip) setRectOutline(size = Size(extent.width.toFloat(), extent.height.toFloat()))
 }
 
+internal fun GraphicsLayer.setCappedBackdropClip(extent: IntSize?) {
+    if (extent == null) {
+        clip = false
+        setRectOutline()
+    } else {
+        // Give the desktop layer its new physical outline before recording a clipped strip.
+        setRectOutline(size = Size(extent.width.toFloat(), extent.height.toFloat()))
+        clip = true
+    }
+}
+
 /**
  * Skia evaluates image filters lazily against the destination clip. Packed
  * mipmaps and auxiliary planes live outside that clip. Request one *entire*
@@ -114,3 +125,5 @@ internal class DesktopGlassLayers {
 
     fun clear() = tiles.clear()
 }
+
+internal fun DrawScope.retainsHardwareBackdropChild(): Boolean = false

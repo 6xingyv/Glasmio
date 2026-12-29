@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -180,16 +181,43 @@ private fun SymbolInstance.visibleMonochromeOutline(): androidx.compose.ui.graph
         if (opacity > 0f && !style.erases) outline.op(node.path, Path.Op.UNION)
     }
     outline.transform(android.graphics.Matrix().apply { setScale(1f, -1f) })
-    return androidx.compose.ui.graphics.Path().apply {
-        addPath(outline.asComposePath())
-    }
+    // Return the Android path itself: append-only copies discard the fill
+    // rule produced by Path.Op and can turn symbol cutouts into solid ink.
+    return outline.asComposePath()
 }
 
 /** Requests the same packed static SFCompose asset rendered by [SfIcon]. */
+/** Stable public-catalog ink, without composition, suitable for a local static monochrome export. */
+suspend fun loadSfComposePublicOutline(context: android.content.Context, name: String): androidx.compose.ui.graphics.Path? {
+    if (name.startsWith("private:")) return null
+    return withContext(Dispatchers.Default) {
+        loadGlyph(
+            SymbolRequest(
+                GlasmioSfComposeAssets.get(context, privateCatalog = false), name,
+                FontWeight.Normal.weight, SymbolScale.Medium, SymbolResourceConfiguration(),
+            ),
+        )?.staticOutline?.invoke()
+    }
+}
+
 @Composable
-fun rememberSfComposeOutline(name: String): androidx.compose.ui.graphics.Path? {
-    val glyph = rememberSfComposeGlyph(name, FontWeight.Normal, "'ss16' 1") ?: return null
-    return remember(glyph) { glyph.staticOutline() }
+fun rememberSfComposeOutline(name: String): androidx.compose.ui.graphics.Path? =
+    rememberSfComposeOutlineMetrics(name, features = "'ss16' 1")?.outline
+
+/** Static Regular weight with the caller-selected SFCompose optical variant. */
+@Composable
+@Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+fun rememberSfComposeOutlineMetrics(name: String, features: String): SfComposeOutlineMetrics? {
+    val glyph = rememberSfComposeGlyph(name, FontWeight.Normal, features) ?: return null
+    return remember(glyph) {
+        val symbol = glyph.symbol
+        SfComposeOutlineMetrics(
+            glyph.staticOutline(),
+            symbol.unitsPerEm,
+            symbol.advance,
+            Offset(symbol.metricCenterX, -symbol.metricCenterY),
+        )
+    }
 }
 
 @Composable

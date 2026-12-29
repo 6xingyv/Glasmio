@@ -12,6 +12,7 @@ package io.github.neoruaa.glasmio.glass.render.backdrops
 import androidx.annotation.RestrictTo
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.layer.CompositingStrategy
@@ -29,6 +30,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toIntSize
 import io.github.neoruaa.glasmio.glass.render.internal.recordLayer
+import io.github.neoruaa.glasmio.glass.render.internal.retainsHardwareBackdropChild
+import io.github.neoruaa.glasmio.glass.render.internal.setCappedBackdropClip
 import java.util.IdentityHashMap
 import kotlin.math.ceil
 
@@ -66,15 +69,21 @@ fun Modifier.conditionalLayerBackdrop(
     maxCaptureHeight = maxCaptureHeight,
 )
 
+// Only the library-owned sampledColor overload supplies this invariant. An arbitrary
+// composable can have child layers or draw-state effects and must never use it.
+internal fun Modifier.recordOwnedUniformBackdrop(backdrop: LayerBackdrop, color: Color): Modifier =
+    this then LayerBackdropElement(backdrop, true, true, Dp.Unspecified, color)
+
 private class LayerBackdropElement(
     val backdrop: LayerBackdrop,
     val reuseContent: Boolean,
     val captureEnabled: Boolean,
     val maxCaptureHeight: Dp,
+    val uniformColor: Color = Color.Unspecified,
 ) : ModifierNodeElement<LayerBackdropNode>() {
 
     override fun create(): LayerBackdropNode {
-        return LayerBackdropNode(backdrop, reuseContent, captureEnabled, maxCaptureHeight)
+        return LayerBackdropNode(backdrop, reuseContent, captureEnabled, maxCaptureHeight, uniformColor)
     }
 
     override fun update(node: LayerBackdropNode) {
@@ -82,6 +91,7 @@ private class LayerBackdropElement(
         node.reuseContent = reuseContent
         node.captureEnabled = captureEnabled
         node.maxCaptureHeight = maxCaptureHeight
+        node.uniformColor = uniformColor
         node.invalidateDraw()
     }
 
@@ -98,7 +108,9 @@ private class LayerBackdropElement(
         if (other !is LayerBackdropElement) return false
 
         if (backdrop != other.backdrop) return false
-        if (reuseContent != other.reuseContent || captureEnabled != other.captureEnabled || maxCaptureHeight != other.maxCaptureHeight) return false
+        if (reuseContent != other.reuseContent || captureEnabled != other.captureEnabled ||
+            maxCaptureHeight != other.maxCaptureHeight || uniformColor != other.uniformColor
+        ) return false
 
         return true
     }
@@ -107,7 +119,7 @@ private class LayerBackdropElement(
         var result = 31 * backdrop.hashCode() + reuseContent.hashCode()
         result = 31 * result + captureEnabled.hashCode()
         result = 31 * result + maxCaptureHeight.hashCode()
-        return result
+        return 31 * result + uniformColor.hashCode()
     }
 }
 
@@ -116,11 +128,15 @@ private class LayerBackdropNode(
     var reuseContent: Boolean,
     var captureEnabled: Boolean,
     var maxCaptureHeight: Dp,
+    var uniformColor: Color,
 ) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
 
     private var registeredLayer: GraphicsLayer? = null
     private var contentLayer: GraphicsLayer? = null
     private var clipsCapture = false
+    private var liveCappedReplaySize = IntSize.Zero
+    private var recordedUniformColor = Color.Unspecified
+    private var recordedUniformSize = IntSize.Zero
 
     fun updateBackdrop(value: LayerBackdrop) {
         if (backdrop === value) return
@@ -139,9 +155,11 @@ private class LayerBackdropNode(
     }
 
     private fun unregisterCapture() {
+        liveCappedReplaySize = IntSize.Zero
+        recordedUniformColor = Color.Unspecified
         val layer = registeredLayer ?: return
         if (clipsCapture) {
-            layer.clip = false
+            layer.setCappedBackdropClip(null)
             clipsCapture = false
         }
         registeredLayer = null
@@ -157,14 +175,31 @@ private class LayerBackdropNode(
 
     override fun ContentDrawScope.draw() {
         if (!captureEnabled) {
+            liveCappedReplaySize = IntSize.Zero
+            recordedUniformColor = Color.Unspecified
             drawContent()
             return
         }
         val layer = backdrop.graphicsLayer
         val capsHeight = maxCaptureHeight.value.isFinite()
+        if (!capsHeight) liveCappedReplaySize = IntSize.Zero
         if (!capsHeight && clipsCapture) {
-            layer.clip = false
+            layer.setCappedBackdropClip(null)
             clipsCapture = false
+        }
+        val canReuseVisible = !capsHeight && reuseContent && backdrop.recordsContent &&
+            CaptureOwners[layer]?.size == 1 && layer.preservesContent()
+        val previousUniformColor = recordedUniformColor
+        recordedUniformColor = Color.Unspecified
+        val fullSize = if (uniformColor != Color.Unspecified) size.toIntSize() else IntSize.Zero
+        if (canReuseVisible && uniformColor != Color.Unspecified && uniformColor == previousUniformColor &&
+            recordedUniformSize == fullSize && layer.size == fullSize
+        ) {
+            // Nothing in visible overlayContent affects this plane. Do not publish an
+            // epoch (or dirty downstream filters) for an unchanged solid recording.
+            drawLayer(layer)
+            recordedUniformColor = uniformColor
+            return
         }
         if (capsHeight) {
             val full = size.toIntSize()
@@ -178,19 +213,27 @@ private class LayerBackdropNode(
                 drawLayer(cached)
                 val maxHeightPx = ceil(maxCaptureHeight.toPx()).toInt().coerceAtLeast(1)
                 val captureSize = IntSize(full.width, minOf(full.height, maxHeightPx))
-                layer.clip = true
+                layer.setCappedBackdropClip(captureSize)
                 clipsCapture = true
-                recordLayer(this@LayerBackdropNode, layer, captureSize) {
-                    clipRect(0f, 0f, captureSize.width.toFloat(), captureSize.height.toFloat()) {
-                        drawLayer(cached)
+                // HWUI records a child RenderNode reference rather than copying its display
+                // list. The parent clip and child identity are unchanged during scrolling.
+                // Android software drawing must still capture its own current content.
+                val retainsChild = backdrop.ownsViewportReplay && retainsHardwareBackdropChild()
+                if (!retainsChild || liveCappedReplaySize != captureSize) {
+                    recordLayer(this@LayerBackdropNode, layer, captureSize) {
+                        clipRect(0f, 0f, captureSize.width.toFloat(), captureSize.height.toFloat()) {
+                            drawLayer(cached)
+                        }
                     }
                 }
+                liveCappedReplaySize = if (retainsChild) captureSize else IntSize.Zero
             } else {
+                liveCappedReplaySize = IntSize.Zero
                 drawContent()
                 if (full.width > 0 && full.height > 0) {
                     val maxHeightPx = ceil(maxCaptureHeight.toPx()).toInt().coerceAtLeast(1)
                     val captureSize = IntSize(full.width, minOf(full.height, maxHeightPx))
-                    layer.clip = true
+                    layer.setCappedBackdropClip(captureSize)
                     clipsCapture = true
                     recordLayer(this@LayerBackdropNode, layer, captureSize) {
                         clipRect(0f, 0f, captureSize.width.toFloat(), captureSize.height.toFloat()) {
@@ -199,13 +242,17 @@ private class LayerBackdropNode(
                     }
                 }
             }
-        } else if (reuseContent && backdrop.recordsContent && CaptureOwners[layer]?.size == 1 && layer.preservesContent()) {
+        } else if (canReuseVisible) {
             // Record once, then replay the same live display list on screen. Calling
             // drawContent before recording repeats all nested backdrop/effect recording.
             recordLayer(this@LayerBackdropNode, layer) { backdrop.onDraw(this@draw) }
             // Drawing callbacks can mutate this public layer during recording. Such a
             // capture must still leave the visible content independent of its properties.
-            if (CaptureOwners[layer]?.size == 1 && layer.preservesContent()) drawLayer(layer) else drawContent()
+            if (CaptureOwners[layer]?.size == 1 && layer.preservesContent()) {
+                drawLayer(layer)
+                recordedUniformColor = uniformColor
+                recordedUniformSize = fullSize
+            } else drawContent()
         } else {
             // Custom captures and externally transformed layers are independent of the
             // visible content. Preserve their original direct-draw/capture behavior.

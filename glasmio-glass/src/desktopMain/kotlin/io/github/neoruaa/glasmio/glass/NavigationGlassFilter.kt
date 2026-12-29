@@ -677,12 +677,17 @@ float4 nativeAtlasFiltered(float2 coordinate, float3 field) {
             + (1.0 - nativeAtlasFillWeights.x - nativeAtlasFillWeights.y) * color;
         color = mix(color, fill, nativeAtlasFillWeights.z);
     }
-    float4 result = float4(color, 1.0);
+    // A Desktop backdrop contains only application pixels. Leave anything
+    // not recorded by the application transparent for the system compositor.
+    float4 result = float4(color * inner.a, inner.a);
     if (outerOpacity > 0.0) {
         outer.rgb = nativeAtlasFlush(outer.rgb);
         result = mix(result, outer, outerOpacity);
     }
-    return result;
+    return float4(result.rgb / max(result.a, .000001), result.a);
+}
+float4 nativeAtlasStoreOptical(float4 color) {
+    return nativeAtlasEncode(float4(color.rgb * color.a, color.a));
 }
 """
 
@@ -705,7 +710,10 @@ private fun buildRetainedCompletionProgram(samplingFunctions: String): String =
     nativeGlassCompletionFieldFunctions(NativeDefaultFieldShader) + samplingFunctions +
         NativeAtlasMaterialFunctions + """
 float4 nativeStoredOrOptical(float2 coordinate, float3 field) {
-    if (nativeAtlasLastLevel < 0.0) return nativeAtlasBilinear(coordinate, 1);
+    if (nativeAtlasLastLevel < 0.0) {
+        float4 stored = nativeAtlasBilinear(coordinate, 1);
+        return float4(stored.rgb / max(stored.a, .000001), stored.a);
+    }
     return nativeAtlasFiltered(coordinate, field);
 }
 """ + nativeGlassCompletionShader(RetainedAtlasCompletion, retainedPair = true, customShadowDistance = false)
@@ -720,7 +728,7 @@ internal val NativeRetainedCompletionProgramManaged: String by lazy {
 
 private const val NativeAtlasMaterialOutput = """    if (coordinate.x < 0.0 || coordinate.y < 0.0 || coordinate.x >= nativeAtlasBaseSize.x
         || coordinate.y >= nativeAtlasBaseSize.y) return half4(0.0);
-    return half4(nativeAtlasEncode(nativeAtlasFiltered(coordinate,
+    return half4(nativeAtlasStoreOptical(nativeAtlasFiltered(coordinate,
         navigationGlassField(coordinate - captureOrigin))));
 """
 
@@ -738,7 +746,7 @@ half4 main(float2 coordinate) {
     if (coordinate.x < 0.0 || coordinate.y < 0.0 ||
         coordinate.x >= nativeOpticalSize.x || coordinate.y >= nativeOpticalSize.y) return half4(0.0);
     float2 atlasCoord = nativeOpticalOrigin + coordinate;
-    return half4(nativeAtlasEncode(nativeAtlasFiltered(atlasCoord,
+    return half4(nativeAtlasStoreOptical(nativeAtlasFiltered(atlasCoord,
         navigationGlassField(atlasCoord - captureOrigin))));
 }
 """
@@ -752,8 +760,9 @@ float3 nativeAtlasFlush(float3 color) {
         abs(color.g) < .000001 ? 0.0 : color.g, abs(color.b) < .000001 ? 0.0 : color.b);
 }
 float4 nativeTwoRateFiltered(float2 localPoint) {
-    return nativeAtlasDecode(float4(content.eval(nativeTwoRateOpticalRect.xy +
+    float4 stored = nativeAtlasDecode(float4(content.eval(nativeTwoRateOpticalRect.xy +
         clamp(localPoint, float2(0.5), nativeTwoRateOpticalRect.zw - float2(0.5)))));
+    return float4(stored.rgb / max(stored.a, .000001), stored.a);
 }
 float4 nativeTwoRateOriginal(float2 localPoint) {
     return nativeAtlasDecode(float4(content.eval(nativeTwoRateOriginalRect.xy +

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
@@ -260,56 +261,95 @@ fun GlasmioPageTitle(entryKey: Any, modifier: Modifier = Modifier) {
     }
     val colors = spec.colors ?: LocalGlassColors.current
     val horizontalMargin = navigationHeaderHorizontalMargin()
+    val direction = LocalLayoutDirection.current
+    val rtl = direction == LayoutDirection.Rtl
+    val sidebar = LocalGlasmioSidebarInsets.current
+    val sidebarLeft = sidebar.getLeft(density, direction)
+    val sidebarRight = sidebar.getRight(density, direction)
+    val headerInsets = WindowInsets.displayCutout
+    // The page already consumes its sidebar reservation. Only exclude what
+    // extends past that reservation, and keep the full-window center as reference.
+    val leftExtra = (headerInsets.getLeft(density, direction) - sidebarLeft).coerceAtLeast(0)
+    val rightExtra = (headerInsets.getRight(density, direction) - sidebarRight).coerceAtLeast(0)
     CompositionLocalProvider(LocalGlassColors provides colors, LocalContentColor provides colors.content) {
         BoxWithConstraints(modifier.fillMaxWidth().glasmioAdaptiveContent()
             .windowInsetsPadding(WindowInsets.glasmioPageHeaderInsets)
             .height(GlasmioToolbarDefaults.Height).padding(horizontal = horizontalMargin)) {
-            val availableWidthPx = with(density) { maxWidth.toPx() }
-            val safeStartPx = with(density) { (leading.toDp() + if (leading > 0) 8.dp else 0.dp).toPx() }
-            val safeEndPx = with(density) { (trailing.toDp() + if (trailing > 0) 8.dp else 0.dp).toPx() }
-            val safeRightPx = availableWidthPx - safeEndPx
-            fun fitsCentered(width: Int?): Boolean {
-                if (width == null) return true
-                val centeredLeft = (availableWidthPx - width) / 2f
-                return centeredLeft >= safeStartPx && centeredLeft + width <= safeRightPx
-            }
-            val titleSqueezed = !startsAtLeading && !fitsCentered(titleWidthPx)
-            val subtitleSqueezed = !startsAtLeading && !fitsCentered(subtitleWidthPx)
-            val safeModifier = Modifier.fillMaxWidth().padding(
-                start = with(density) { safeStartPx.toDp() },
-                end = with(density) { safeEndPx.toDp() },
-            )
-            Column(
-                Modifier.align(if (startsAtLeading) Alignment.CenterStart else Alignment.Center)
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = (spec.scrollState?.collapseProgress?.invoke() ?: 1f).coerceIn(0f, 1f) },
-                horizontalAlignment = if (startsAtLeading) Alignment.Start else Alignment.CenterHorizontally,
-            ) {
-                GlasmioToolbarTitle(
-                    text = spec.title,
-                    style = titleStyle,
-                    modifier = if (startsAtLeading || titleSqueezed) safeModifier else Modifier.fillMaxWidth(),
-                    textAlign = when {
-                        startsAtLeading -> TextAlign.Start
-                        titleSqueezed -> TextAlign.End
-                        else -> TextAlign.Center
-                    },
+            val viewport = with(density) { maxWidth.roundToPx() }
+            val gap = with(density) { 8.dp.roundToPx() }
+            val leadingWidth = leading + if (leading > 0) gap else 0
+            val trailingWidth = trailing + if (trailing > 0) gap else 0
+            val leftActions = if (rtl) trailingWidth else leadingWidth
+            val rightActions = if (rtl) leadingWidth else trailingWidth
+            val leftBound = maxOf(leftExtra, leftActions).coerceAtMost(viewport)
+            val rightBound = (viewport - maxOf(rightExtra, rightActions)).coerceIn(leftBound, viewport)
+            val center = (viewport + sidebarRight - sidebarLeft) / 2f
+            val leadingModifier = with(density) {
+                Modifier.fillMaxWidth().absolutePadding(
+                    left = leftBound.toDp(), right = (viewport - rightBound).toDp(),
                 )
-                spec.subtitle?.let {
+            }
+            val naturalWidth = maxOf(titleWidthPx, subtitleWidthPx ?: 0)
+            val lane = rightBound - leftBound
+            val minMarquee = with(density) { 96.dp.roundToPx() }
+            val revealSlop = with(density) { 4.dp.roundToPx() }
+            var marqueeAllowed by remember(entryKey, spec.title, spec.subtitle) { mutableStateOf(false) }
+            val fitsIntact = naturalWidth > 0 && lane >= naturalWidth
+            val allowMarquee = lane >= minMarquee + if (marqueeAllowed) 0 else revealSlop
+            SideEffect { marqueeAllowed = allowMarquee }
+            // Never draw through an action, even during a fast resize. A short
+            // intact title does not need the minimum scrolling viewport.
+            if (!startsAtLeading && !fitsIntact && !allowMarquee) return@BoxWithConstraints
+            val titleFade = if (startsAtLeading || fitsIntact) 1f
+                else ((lane - minMarquee) / with(density) { 12.dp.toPx() }).coerceIn(0f, 1f)
+            Column(
+                Modifier.align(Alignment.Center)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = titleFade * (spec.scrollState?.collapseProgress?.invoke() ?: 1f).coerceIn(0f, 1f)
+                    },
+            ) {
+                if (startsAtLeading) {
                     GlasmioToolbarTitle(
-                        text = it,
-                        style = subtitleStyle,
-                        modifier = if (startsAtLeading || subtitleSqueezed) safeModifier else Modifier.fillMaxWidth(),
-                        color = LocalGlassColors.current.secondaryContent,
-                        textAlign = when {
-                            startsAtLeading -> TextAlign.Start
-                            subtitleSqueezed -> TextAlign.End
-                            else -> TextAlign.Center
-                        },
+                        text = spec.title, style = titleStyle, modifier = leadingModifier,
+                        color = colors.content, textAlign = TextAlign.Start,
                     )
+                    spec.subtitle?.let {
+                        GlasmioToolbarTitle(
+                            text = it, style = subtitleStyle, modifier = leadingModifier,
+                            color = colors.secondaryContent, textAlign = TextAlign.Start,
+                        )
+                    }
+                } else {
+                    CenteredPageTitleLine(spec.title, titleStyle, colors.content, titleWidthPx, center, leftBound, rightBound)
+                    spec.subtitle?.let {
+                        CenteredPageTitleLine(it, subtitleStyle, colors.secondaryContent, subtitleWidthPx ?: 0, center, leftBound, rightBound)
+                    }
                 }
             }
         }
+    }
+}
+
+/** Center the intact line, then give the existing marquee only the spare viewport. */
+@Composable
+private fun CenteredPageTitleLine(
+    text: String,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    naturalWidth: Int,
+    center: Float,
+    leftBound: Int,
+    rightBound: Int,
+) {
+    val width = naturalWidth.coerceAtMost(rightBound - leftBound)
+    val x = (center - width / 2f).roundToInt().coerceIn(leftBound, rightBound - width)
+    val density = LocalDensity.current
+    Box(Modifier.fillMaxWidth(), contentAlignment = AbsoluteAlignment.CenterLeft) {
+        GlasmioToolbarTitle(
+            text = text, style = style, color = color, textAlign = TextAlign.Center,
+            modifier = Modifier.absoluteOffset { IntOffset(x, 0) }.width(with(density) { width.toDp() }),
+        )
     }
 }
 
@@ -1026,7 +1066,7 @@ private fun HeaderGroup(
             val presence = state.presence.value.coerceIn(0f, 1f)
             val sx = if (reduced.value) 1f else state.pulse.scale(state.width.value, pointLimit, true)
             val sy = if (reduced.value) 1f else state.pulse.scale(height, pointLimit, false)
-            val appearScale = if (reduced.value) 1f else 1.2f - .2f * presence
+            val appearScale = toolbarPresenceScale(presence, reduced.value)
             val xScale = sx * appearScale
             val yScale = sy * appearScale
             ToolbarActionTransform(
@@ -1074,13 +1114,13 @@ private fun HeaderGroup(
                         .graphicsLayer {
                             motionRevision
                             val p = layer.visibility.value
-                            scaleX = if (reduced.value) 1f else .2f + .8f * p
-                            scaleY = if (reduced.value) 1f else .2f + .8f * p
+                            scaleX = toolbarGlyphScale(p, reduced.value)
+                            scaleY = toolbarGlyphScale(p, reduced.value)
                         }.drawWithContent {
                             motionRevision
                             val p = layer.visibility.value
                             val alpha = p.coerceIn(0f, 1f)
-                            val blur = if (reduced.value) 0f else 10.dp.toPx() * (1f - p).coerceIn(0f, 1f)
+                            val blur = toolbarGlyphBlur(p, reduced.value).toPx()
                             val pad = if (blur > .01f) blurPadPx else 0
                             val targetSize = IntSize(
                                 size.width.roundToInt().coerceAtLeast(1) + pad * 2,

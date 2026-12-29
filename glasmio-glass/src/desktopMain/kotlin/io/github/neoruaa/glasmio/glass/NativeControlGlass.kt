@@ -268,9 +268,8 @@ float4 nativeAtlasFiltered(float2 coordinate, float3 field) {
 
 private const val NativeControlFilteredRawFunctions = NativeControlFlushFunctions + """
 float4 nativeAtlasFiltered(float2 coordinate, float3 field) {
-    // Native inner/fill/outer already establishes its raw RGB/alpha contract.
-    // A native outer sample with alpha below one must not be unpremultiplied here.
-    return nativeAtlasBilinear(coordinate, 1);
+    float4 stored = nativeAtlasBilinear(coordinate, 1);
+    return float4(stored.rgb / max(stored.a, .000001), stored.a);
 }
 """
 
@@ -288,8 +287,11 @@ half4 nativeMenuTransitionSample(float2 coord) {
 }
 half4 nativeGlassSample(float2 coord, float blurRadius) { return nativeMenuTransitionSample(coord); }
 """ + NativeGlassSpectralFunctions + CustomGlassChromaticFunctions + """
+float4 nativeMenuStraight(float4 stored) {
+    return float4(stored.rgb / max(stored.a, .000001), stored.a);
+}
 float4 nativeMenuFiltered(float2 coord, float3 liquid) {
-    if (transitionSampleExtent.x == 0.0) return nativeAtlasBilinear(coord, 1);
+    if (transitionSampleExtent.x == 0.0) return nativeMenuStraight(nativeAtlasBilinear(coord, 1));
     if (coord.x < transitionDrawingBounds.x || coord.y < transitionDrawingBounds.y ||
         coord.x > transitionDrawingBounds.z || coord.y > transitionDrawingBounds.w) return float4(0.0);
     float2 p = coord - transitionCenter;
@@ -297,11 +299,11 @@ float4 nativeMenuFiltered(float2 coord, float3 liquid) {
     bool activeLens = transitionLens.x > 0.0 && transitionLens.y != 0.0;
     if (activeLens && transitionHasSecondary < 0.5 &&
         (abs(p.x) > transitionHalfSize.x + 1.0 || abs(p.y) > transitionHalfSize.y + 1.0)) return float4(0.0);
-    if (!activeLens || -sd >= max(transitionLens.x, 0.0)) return float4(nativeMenuTransitionSample(coord));
+    if (!activeLens || -sd >= max(transitionLens.x, 0.0)) return nativeMenuStraight(float4(nativeMenuTransitionSample(coord)));
     float d = nativeGlassDisplacement(sd, 1.0 / transitionLens.x, transitionLens.y);
     float2 grad = liquid.yz;
     float2 refracted = coord + d * grad;
-    return float4(nativeGlassAberrate(refracted,
-        customGlassChromaticVector(d * grad, p, transitionHalfSize), 0.0));
+    return nativeMenuStraight(float4(nativeGlassAberrate(refracted,
+        customGlassChromaticVector(d * grad, p, transitionHalfSize), 0.0)));
 }
 """
